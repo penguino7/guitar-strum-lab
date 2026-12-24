@@ -31,7 +31,7 @@ import {
   type PlayableBar,
   type PlaybackStateSnapshot,
 } from '@/features/guitar-player';
-import { PracticeStudio, type PracticeLaunchPayload } from '@/features/practice';
+import { SongPracticeStudio } from '@/features/practice';
 import {
   fetchJobStatus,
   fetchSongById,
@@ -46,7 +46,6 @@ type AudioTrackMode = 'original' | 'vocals' | 'accompaniment';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('library');
-  const [practicePayload, setPracticePayload] = useState<PracticeLaunchPayload | null>(null);
 
   const [song, setSong] = useState<SongAnalysis>(MOCK_SONGS[0]);
 
@@ -393,26 +392,8 @@ export function App() {
 
   const handleSendToPractice = () => {
     schedulerRef.current?.stop();
-    const sliceBars = loopRange
-      ? coloredBars.slice(loopRange.startBar, loopRange.endBar + 1)
-      : coloredBars.filter((b) => b.section === 'chorus').slice(0, 4).length > 0
-        ? coloredBars.filter((b) => b.section === 'chorus').slice(0, 4)
-        : coloredBars.slice(0, 4);
-
-    const progressionText = sliceBars
-      .map((bar) => bar.chords.map((c) => c.baseChord).join(' '))
-      .join(', ');
-
-    setPracticePayload({
-      title: song.title,
-      progressionText,
-      key: playKey,
-      style: selectedStyle,
-      timeSignature: song.timeSignature,
-      beatsPerBar: song.beatsPerBar,
-      bpm: Math.max(50, bpm - 5),
-      colorLevel,
-    });
+    originalAudioRef.current?.pause();
+    setIsOriginalPlaying(false);
     setActiveTab('practice');
   };
 
@@ -486,8 +467,8 @@ export function App() {
   return (
     <div className="min-h-screen bg-paper text-ink">
       {/* Thanh điều hướng than đậm bo góc */}
-      <div className="mx-auto max-w-6xl px-4 pt-4 sm:px-6">
-        <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-nav-dark px-5 py-3.5 text-[#f7f4ec] shadow-sm">
+      <div className="mx-auto max-w-[1440px] px-4 pt-3.5 sm:px-6">
+        <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-nav-dark px-5 py-3 text-[#f7f4ec] shadow-sm">
           <button
             type="button"
             onClick={() => handleSwitchTab('library')}
@@ -531,7 +512,7 @@ export function App() {
                   : 'text-zinc-300 hover:text-white'
               }`}
             >
-              Luyện tập tự do
+              Luyện tập
             </button>
           </nav>
 
@@ -547,43 +528,61 @@ export function App() {
         </header>
       </div>
 
-      <main className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
-        {activeTab === 'library' && <SongLibraryPanel onOpenSong={handleOpenSong} />}
+      <main className="mx-auto max-w-[1440px] space-y-4 px-4 py-4 sm:px-6">
+        {activeTab === 'library' && (
+          <div className="mx-auto max-w-6xl">
+            <SongLibraryPanel onOpenSong={handleOpenSong} />
+          </div>
+        )}
 
-        {activeTab === 'practice' && <PracticeStudio initialPayload={practicePayload} />}
+        {activeTab === 'practice' && (
+          <SongPracticeStudio
+            song={song}
+            capo={capo}
+            colorLevel={colorLevel}
+            selectedStyle={selectedStyle}
+            guitarTone={guitarTone}
+            volume={volume}
+            onChangeTone={handleChangeTone}
+            onBackToSong={() => handleSwitchTab('song')}
+            onGoToLibrary={() => handleSwitchTab('library')}
+          />
+        )}
 
         {activeTab === 'song' && (
           <>
-            {/* Card thông tin bài hát + điều khiển Capo nhanh */}
-            <section className="rounded-2xl border border-border-warm bg-card p-6 shadow-xs">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <h1 className="text-2xl font-extrabold tracking-tight text-ink sm:text-3xl">
-                    {song.title}
-                  </h1>
-                  {song.artist && <p className="mt-1 text-sm text-ink-muted">{song.artist}</p>}
+            {/* Card thông tin bài hát + Capo + Nguồn nghe gọn trên đầu trang */}
+            <section className="rounded-2xl border border-border-warm bg-card px-5 py-4 shadow-xs">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <h1 className="text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
+                      {song.title}
+                    </h1>
+                    {song.artist && <span className="text-xs font-medium text-ink-muted">{song.artist}</span>}
+                  </div>
 
-                  <div className="mt-4 flex flex-wrap items-center gap-2 text-xs font-semibold">
-                    <span className="rounded-full bg-cell px-3 py-1.5 text-ink">
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+                    <span className="rounded-full bg-cell px-2.5 py-1 text-ink">
                       Tông {song.key}
                     </span>
-                    <span className="rounded-full bg-cell px-3 py-1.5 text-ink">
+                    <span className="rounded-full bg-cell px-2.5 py-1 text-ink">
                       ~{Math.round(song.bpm)} BPM
                     </span>
-                    <span className="rounded-full bg-cell px-3 py-1.5 text-ink">
+                    <span className="rounded-full bg-cell px-2.5 py-1 text-ink">
                       {song.beatsPerBar} phách/ô
                     </span>
-                    <span className="rounded-full bg-cell px-3 py-1.5 text-ink">
+                    <span className="rounded-full bg-cell px-2.5 py-1 text-ink">
                       {song.bars.length} ô
                     </span>
-                    <span className="rounded-full bg-teal-soft px-3 py-1.5 text-teal-brand">
+                    <span className="rounded-full bg-teal-soft px-2.5 py-1 text-teal-brand">
                       {capo === 0
                         ? `Tông gốc · bấm thế ${playKey}`
                         : `Capo ${capo} · bấm thế ${playKey}`}
                     </span>
                     {song.processingSeconds !== undefined && (
                       <span className="text-[11px] font-normal text-ink-muted">
-                        · phân tích trong {song.processingSeconds}s
+                        · {song.processingSeconds}s
                       </span>
                     )}
                   </div>
@@ -658,7 +657,7 @@ export function App() {
                     onClick={handleSendToPractice}
                     className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-nav-dark px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-teal-brand"
                   >
-                    Tập vòng bài này
+                    Vào luyện tập
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -763,136 +762,142 @@ export function App() {
               )}
             </section>
 
-            {/* Bố cục 2 cột */}
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-              <section className="rounded-2xl border border-border-warm bg-card p-6 shadow-xs">
-                <h2 className="text-sm font-extrabold tracking-wide uppercase text-ink">
-                  Điệu nên đệm
-                </h2>
-                <div className="mt-4 space-y-3">
-                  {(song.rhythmPredictions ?? []).map((pred, idx) => {
-                    const pct = Math.round(pred.confidence * 100);
-                    const isSelected = pred.style === selectedStyle;
-                    return (
-                      <div
-                        key={pred.style}
-                        className={`rounded-xl border p-4 transition ${
-                          isSelected
-                            ? 'border-teal-brand bg-teal-soft/45'
-                            : 'border-border-warm bg-cell/50'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="text-sm font-bold text-ink">
-                            {idx + 1}. {RHYTHM_STYLE_META[pred.style].label}
-                          </span>
-                          <span className="rounded-full border border-border-warm bg-white px-2.5 py-0.5 text-xs font-bold text-ink">
-                            {pct}%
-                          </span>
-                        </div>
-                        <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-border-warm/70">
-                          <div
-                            className="h-full rounded-full bg-teal-brand"
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                        {pred.reason && (
-                          <p className="mt-2.5 text-xs leading-relaxed text-ink-muted">
-                            {pred.reason}
-                          </p>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => handleChangeStyle(pred.style)}
-                          className={`cursor-pointer mt-3 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+            {/* Bố cục Studio 2 cột: Trái (Điều khiển + Sơ đồ tay + Điệu) | Phải (Lời & Hợp âm tự cuộn) */}
+            <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
+              {/* CỘT TRÁI: Công cụ tập đàn cố định tầm mắt */}
+              <div className="space-y-4 lg:col-span-5">
+                <CompactPatternStrip
+                  pattern={activePattern}
+                  beatsPerBar={song.beatsPerBar}
+                  activeStepIndex={activeStepIndex}
+                />
+
+                <PlayerBar
+                  isPlaying={isPlaying}
+                  isLoadingAudio={isLoadingAudio}
+                  bpm={bpm}
+                  originalBpm={Math.round(song.bpm)}
+                  guitarTone={guitarTone}
+                  metronomeEnabled={metronomeEnabled}
+                  volume={volume}
+                  activeBarIndex={activeBarIndex}
+                  activeChordSymbol={playingChordSymbol}
+                  activePatternName={activePattern.name}
+                  onTogglePlay={() => void handleTogglePlay()}
+                  onChangeBpm={setBpm}
+                  onChangeTone={handleChangeTone}
+                  onToggleMetronome={() => setMetronomeEnabled((m) => !m)}
+                  onChangeVolume={handleChangeVolume}
+                />
+
+                <ChordSummaryPanel
+                  chords={chordSummary}
+                  selectedChord={effectiveSelectedChord}
+                  selectedColorNote={selectedColorNote}
+                  colorLevel={colorLevel}
+                  capo={capo}
+                  onSelectChord={(symbol) => {
+                    setSelectedChord(symbol);
+                    const found = coloredBars
+                      .flatMap((b) => b.chords)
+                      .find((c) => c.displayChord === symbol);
+                    setSelectedColorNote(found?.colorNote);
+                    handlePreviewChord(symbol);
+                  }}
+                  onChangeColorLevel={(nextLevel) => {
+                    setColorLevel(nextLevel);
+                    setSelectedColorNote(undefined);
+                  }}
+                  onPreviewChord={handlePreviewChord}
+                />
+
+                <section className="rounded-2xl border border-border-warm bg-card p-5 shadow-xs">
+                  <h2 className="text-sm font-extrabold tracking-wide uppercase text-ink">
+                    Điệu nên đệm
+                  </h2>
+                  <div className="mt-3 space-y-2.5">
+                    {(song.rhythmPredictions ?? []).map((pred, idx) => {
+                      const pct = Math.round(pred.confidence * 100);
+                      const isSelected = pred.style === selectedStyle;
+                      return (
+                        <div
+                          key={pred.style}
+                          className={`rounded-xl border p-3.5 transition ${
                             isSelected
-                              ? 'bg-nav-dark text-white'
-                              : 'border border-border-warm bg-white text-ink hover:border-teal-brand/60'
+                              ? 'border-teal-brand bg-teal-soft/45'
+                              : 'border-border-warm bg-cell/50'
                           }`}
                         >
-                          {isSelected
-                            ? `Đang dùng mẫu ${RHYTHM_STYLE_META[pred.style].label}`
-                            : `Chọn mẫu ${RHYTHM_STYLE_META[pred.style].label}`}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
+                          <div className="flex items-center justify-between">
+                            <span className="text-sm font-bold text-ink">
+                              {idx + 1}. {RHYTHM_STYLE_META[pred.style].label}
+                            </span>
+                            <span className="rounded-full border border-border-warm bg-white px-2.5 py-0.5 text-xs font-bold text-ink">
+                              {pct}%
+                            </span>
+                          </div>
+                          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-border-warm/70">
+                            <div
+                              className="h-full rounded-full bg-teal-brand"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          {pred.reason && (
+                            <p className="mt-2 text-xs leading-relaxed text-ink-muted">
+                              {pred.reason}
+                            </p>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleChangeStyle(pred.style)}
+                            className={`cursor-pointer mt-2.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                              isSelected
+                                ? 'bg-nav-dark text-white'
+                                : 'border border-border-warm bg-white text-ink hover:border-teal-brand/60'
+                            }`}
+                          >
+                            {isSelected
+                              ? `Đang dùng mẫu ${RHYTHM_STYLE_META[pred.style].label}`
+                              : `Chọn mẫu ${RHYTHM_STYLE_META[pred.style].label}`}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              </div>
 
-              <ChordSummaryPanel
-                chords={chordSummary}
-                selectedChord={effectiveSelectedChord}
-                selectedColorNote={selectedColorNote}
-                colorLevel={colorLevel}
-                capo={capo}
-                onSelectChord={(symbol) => {
-                  setSelectedChord(symbol);
-                  const found = coloredBars
-                    .flatMap((b) => b.chords)
-                    .find((c) => c.displayChord === symbol);
-                  setSelectedColorNote(found?.colorNote);
-                  handlePreviewChord(symbol);
-                }}
-                onChangeColorLevel={(nextLevel) => {
-                  setColorLevel(nextLevel);
-                  setSelectedColorNote(undefined);
-                }}
-                onPreviewChord={handlePreviewChord}
-              />
+              {/* CỘT PHẢI: Hợp âm theo phách & Lời bài hát (đẩy lên trên cùng, sticky & tự cuộn mượt) */}
+              <div className="lg:col-span-7 lg:sticky lg:top-4">
+                <ChordTimeline
+                  bars={coloredBars}
+                  beatsPerBar={song.beatsPerBar}
+                  selectedChord={effectiveSelectedChord}
+                  activeBarIndex={activeBarIndex}
+                  activeTimeSec={isOriginalPlaying ? originalTimeSec : undefined}
+                  loopRange={loopRange}
+                  barsPerSegment={barsPerSegment}
+                  lyrics={song.lyrics}
+                  lyricsSource={song.lyricsSource}
+                  canManageLyrics={!isDemoSong}
+                  isFetchingLyrics={isFetchingLyrics}
+                  lyricsError={lyricsError}
+                  onSelectChord={(symbol, colorNote) => {
+                    setSelectedChord(symbol);
+                    setSelectedColorNote(colorNote);
+                    if (!isOriginalPlaying) {
+                      handlePreviewChord(symbol);
+                    }
+                  }}
+                  onSeekBar={activeAudioUrl ? handleSeekOriginalBar : undefined}
+                  onChangeLoopRange={setLoopRange}
+                  onChangeBarsPerSegment={setBarsPerSegment}
+                  onFetchLyrics={(opts) => void handleFetchLyrics(opts)}
+                  onSaveCustomLrc={(raw) => void handleSaveCustomLrc(raw)}
+                  onShiftLyrics={(delta, fromIndex) => void handleShiftLyrics(delta, fromIndex)}
+                />
+              </div>
             </div>
-
-            <CompactPatternStrip
-              pattern={activePattern}
-              beatsPerBar={song.beatsPerBar}
-              activeStepIndex={activeStepIndex}
-            />
-
-            <PlayerBar
-              isPlaying={isPlaying}
-              isLoadingAudio={isLoadingAudio}
-              bpm={bpm}
-              originalBpm={Math.round(song.bpm)}
-              guitarTone={guitarTone}
-              metronomeEnabled={metronomeEnabled}
-              volume={volume}
-              activeBarIndex={activeBarIndex}
-              activeChordSymbol={playingChordSymbol}
-              activePatternName={activePattern.name}
-              onTogglePlay={() => void handleTogglePlay()}
-              onChangeBpm={setBpm}
-              onChangeTone={handleChangeTone}
-              onToggleMetronome={() => setMetronomeEnabled((m) => !m)}
-              onChangeVolume={handleChangeVolume}
-            />
-
-            <ChordTimeline
-              bars={coloredBars}
-              beatsPerBar={song.beatsPerBar}
-              selectedChord={effectiveSelectedChord}
-              activeBarIndex={activeBarIndex}
-              activeTimeSec={isOriginalPlaying ? originalTimeSec : undefined}
-              loopRange={loopRange}
-              barsPerSegment={barsPerSegment}
-              lyrics={song.lyrics}
-              lyricsSource={song.lyricsSource}
-              canManageLyrics={!isDemoSong}
-              isFetchingLyrics={isFetchingLyrics}
-              lyricsError={lyricsError}
-              onSelectChord={(symbol, colorNote) => {
-                setSelectedChord(symbol);
-                setSelectedColorNote(colorNote);
-                if (!isOriginalPlaying) {
-                  handlePreviewChord(symbol);
-                }
-              }}
-              onSeekBar={originalAudioUrl ? handleSeekOriginalBar : undefined}
-              onChangeLoopRange={setLoopRange}
-              onChangeBarsPerSegment={setBarsPerSegment}
-              onFetchLyrics={(opts) => void handleFetchLyrics(opts)}
-              onSaveCustomLrc={(raw) => void handleSaveCustomLrc(raw)}
-              onShiftLyrics={(delta, fromIndex) => void handleShiftLyrics(delta, fromIndex)}
-            />
           </>
         )}
       </main>
