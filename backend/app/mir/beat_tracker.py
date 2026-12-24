@@ -265,16 +265,93 @@ def realign_bars_to_chords(
     )
 
 
+def halve_double_time_if_needed(
+    beat_res: BeatTrackingResult,
+    beat_chord_ids: list[int],
+) -> tuple[BeatTrackingResult, list[int]]:
+    """
+    Khắc phục lỗi bắt nhịp gấp đôi (double-time BPM) hay gặp ở bài guitar rải acoustic:
+    vd ballad 62–76 BPM bị librosa bắt nhầm thành 124–152 BPM khiến ô nhịp & thanh nhịp chạy nhanh x2.
+    """
+    n_beats = min(len(beat_res.beat_times), len(beat_chord_ids))
+    if beat_res.time_signature != "4/4" or beat_res.bpm < 118.0 or n_beats < 16:
+        return beat_res, beat_chord_ids
+
+    # Đếm độ dài giữ trung bình của mỗi hợp âm (theo số phách)
+    chord_segments = 1
+    for i in range(1, n_beats):
+        if beat_chord_ids[i] != beat_chord_ids[i - 1]:
+            chord_segments += 1
+    avg_chord_beats = float(n_beats) / float(max(1, chord_segments))
+
+    # Chia đôi khi BPM quá nhanh cho guitar acoustic (>= 138) hoặc >= 118 nhưng hợp âm giữ dài (>= 5.8 phách/hợp âm)
+    should_halve = beat_res.bpm >= 138.0 or avg_chord_beats >= 5.8
+    if not should_halve:
+        return beat_res, beat_chord_ids
+
+    # Chọn pha chẵn (0,2,4...) hay lẻ (1,3,5...) trùng nhiều điểm đổi hợp âm & lực nhấn hơn
+    score_even = 0.0
+    score_odd = 0.0
+    for i in range(n_beats):
+        change = 1.0 if (i == 0 or beat_chord_ids[i] != beat_chord_ids[i - 1]) else 0.0
+        strength = beat_res.beat_strengths[i] if i < len(beat_res.beat_strengths) else 0.0
+        val = 0.7 * change + 0.3 * strength
+        if i % 2 == 0:
+            score_even += val
+        else:
+            score_odd += val
+
+    start_parity = 0 if score_even >= score_odd else 1
+    new_beat_times = beat_res.beat_times[start_parity::2]
+    new_beat_frames = beat_res.beat_frames[start_parity::2]
+    new_strengths = beat_res.beat_strengths[start_parity::2]
+
+    new_rms: list[float] = []
+    new_chords: list[int] = []
+    for idx in range(start_parity, n_beats, 2):
+        pair_rms = beat_res.beat_rms[idx : min(n_beats, idx + 2)]
+        new_rms.append(float(np.mean(pair_rms)) if pair_rms else 0.0)
+        new_chords.append(beat_chord_ids[idx])
+
+    new_bpm = round(beat_res.bpm / 2.0, 1)
+    bpb = beat_res.beats_per_bar
+    num_full_bars = len(new_beat_times) // bpb
+    ranges = [(i * bpb, (i + 1) * bpb) for i in range(num_full_bars)]
+    new_bars = _build_bars_from_ranges(
+        ranges=ranges,
+        beat_times=new_beat_times,
+        beat_rms=new_rms,
+        bpm=new_bpm,
+        duration=beat_res.duration,
+    )
+
+    updated = BeatTrackingResult(
+        bpm=new_bpm,
+        time_signature=beat_res.time_signature,
+        beats_per_bar=bpb,
+        beat_times=new_beat_times,
+        beat_frames=new_beat_frames,
+        bars=new_bars,
+        onset_density=round(beat_res.onset_density * 2.0, 3),
+        syncopation_score=beat_res.syncopation_score,
+        beat_strengths=new_strengths,
+        beat_rms=new_rms,
+        duration=beat_res.duration,
+    )
+    return updated, new_chords
+
+
 def track_beats_and_bars(y: np.ndarray, sr: int, hop_length: int = 512) -> BeatTrackingResult:
     """Bắt BPM, mốc thời gian từng phách, chia ô nhịp và phân loại năng lượng từng ô."""
     duration = float(len(y)) / float(sr) if len(y) > 0 else 0.0
     onset_env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=hop_length)
 
-    # Giảm tightness từ 100 -> 65 để bám mượt hơn các đoạn acoustic rubato / tỉa nốt lơi nhịp
+    # Dùng start_bpm=92 (dải guitar acoustic tự nhiên) và tightness=65 để bám mượt đoạn lơi nhịp
     tempo_raw, beat_frames = librosa.beat.beat_track(
         onset_envelope=onset_env,
         sr=sr,
         hop_length=hop_length,
+        start_bpm=92.0,
         tightness=65,
         trim=False,
     )

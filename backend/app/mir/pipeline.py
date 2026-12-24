@@ -8,7 +8,11 @@ from pathlib import Path
 import librosa
 
 from app.core.config import settings
-from app.mir.beat_tracker import realign_bars_to_chords, track_beats_and_bars
+from app.mir.beat_tracker import (
+    halve_double_time_if_needed,
+    realign_bars_to_chords,
+    track_beats_and_bars,
+)
 from app.mir.chord_detector import detect_chords, format_bars_with_chords
 from app.mir.key_capo import detect_key_and_capo
 from app.mir.rhythm_classifier import classify_rhythm
@@ -48,16 +52,17 @@ def analyze_audio_file(
     report(65, "Đang nhận diện hợp âm theo phách (Chroma CQT + Viterbi)...")
     chord_res = detect_chords(y, int(sr), beat_res)
 
-    report(76, "Đang căn chỉnh lại phách 1 theo điểm chuyển hợp âm...")
-    beat_res = realign_bars_to_chords(beat_res, chord_res.beat_chord_ids)
+    report(76, "Đang chuẩn hóa nhịp (chống nhanh x2) và căn lại phách 1...")
+    beat_res, aligned_chord_ids = halve_double_time_if_needed(beat_res, chord_res.beat_chord_ids)
+    beat_res = realign_bars_to_chords(beat_res, aligned_chord_ids)
 
     report(82, "Đang xác định Tông bài hát và tính ngăn Capo tối ưu...")
-    key_capo = detect_key_and_capo(chord_res.global_chroma, chord_res.beat_chord_ids)
+    key_capo = detect_key_and_capo(chord_res.global_chroma, aligned_chord_ids)
 
     # Định dạng lại tên hợp âm theo dấu thăng/giáng đúng với Tông vừa tìm được
     bars, change_rate, minor_ratio = format_bars_with_chords(
         beat_res,
-        chord_res.beat_chord_ids,
+        aligned_chord_ids,
         prefer_flats=key_capo.prefer_flats,
     )
 
