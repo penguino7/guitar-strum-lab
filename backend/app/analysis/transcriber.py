@@ -158,8 +158,8 @@ def _detect_vocal_regions(
     if peak <= 1e-4:
         return []
 
-    # Ngưỡng thấp (6% đỉnh) để bắt được cả những câu hát nhỏ nhất, nhưng vẫn loại bỏ tiếng đàn lọt nhẹ
-    thresh = max(0.005, peak * 0.06)
+    # Ngưỡng nhạy (3.5% đỉnh) để bắt trọn cả câu hát thì thầm đầu bài (vd indie/ballad) mà vẫn bỏ đoạn im giọng
+    thresh = max(0.003, peak * 0.035)
     active = rms >= thresh
 
     # Đổi sang danh sách khoảng (start_sec, end_sec)

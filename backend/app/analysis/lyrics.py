@@ -698,7 +698,8 @@ def align_whisper_with_clean_lyrics(
         actual_sc = _line_similarity(text, best_txt) if best_idx >= 0 else 0.0
         return actual_sc, best_idx, best_txt
 
-    aligned: list[LyricLineSchema] = []
+    # Lưu thêm chỉ số dòng clean khớp được (None nếu chưa khớp) để chạy Pass 2 sửa câu kẹp giữa & điền câu thiếu
+    aligned_records: list[tuple[LyricLineSchema, int | None, list[LyricLineSchema]]] = []
     matched_count = 0
     last_clean_idx: int | None = None
     i = 0
@@ -712,39 +713,67 @@ def align_whisper_with_clean_lyrics(
         sc1, idx1, txt1 = find_best_clean(cur.text, last_clean_idx, allow_subphrase=True)
 
         # Thử gộp 2 câu Whisper liên tiếp nếu chúng bị tách giữa 1 câu hát chuẩn
-        # (so sánh công bằng với sc1_full thay vì điểm subphrase)
+        # Chống "nuốt câu": không gộp nếu bản thân cur đã đủ từ & khớp trọn 1 câu riêng
         merged2_win = False
         sc2, idx2, txt2 = 0.0, -1, ""
+        cur_word_count = len(cur.text.split())
+        clean1_word_count = len(txt1_full.split()) if txt1_full else 1
+        cur_is_complete_line = (
+            sc1_full >= 0.68 and cur_word_count >= clean1_word_count * 0.78
+        )
+
         if i + 1 < n and (timed_lines[i + 1].start - cur.end) <= 1.6:
             pair_text = f"{cur.text} {timed_lines[i + 1].text}"
             sc2, idx2, txt2 = find_best_clean(pair_text, last_clean_idx, allow_subphrase=False)
-            is_short_orphan = len(timed_lines[i + 1].text.split()) <= 2
-            if sc2 >= min_similarity and (
-                sc2 > sc1_full + 0.08 or (is_short_orphan and sc2 >= sc1_full - 0.02)
+            pair_words = len(pair_text.split())
+            clean2_words = len(txt2.split()) if txt2 else 1
+            next_words = len(timed_lines[i + 1].text.split())
+            is_short_orphan = next_words <= 2
+            length_ok = pair_words <= clean2_words * 1.3 + 2
+            orphan_completes_same_line = (
+                is_short_orphan and idx2 == idx1_full and sc2 > sc1_full + 0.005
+            )
+
+            if (
+                length_ok
+                and (not cur_is_complete_line or orphan_completes_same_line)
+                and sc2 >= min_similarity
+                and (sc2 > sc1_full + 0.08 or orphan_completes_same_line)
             ):
                 merged2_win = True
 
-        # Thử gộp 3 câu Whisper liên tiếp nếu là câu dài bị cắt thành 3 mảnh ngắn
+        # Thử gộp 3 câu Whisper liên tiếp nếu là câu dài bị cắt thành 3 mảnh ngắn (vẫn chống nuốt câu!)
         merged3_win = False
         sc3, idx3, txt3 = 0.0, -1, ""
         if (
             i + 2 < n
+            and not cur_is_complete_line
             and (timed_lines[i + 1].start - cur.end) <= 1.5
             and (timed_lines[i + 2].start - timed_lines[i + 1].end) <= 1.5
         ):
             triple_text = f"{cur.text} {timed_lines[i + 1].text} {timed_lines[i + 2].text}"
             sc3, idx3, txt3 = find_best_clean(triple_text, last_clean_idx, allow_subphrase=False)
-            if sc3 >= min_similarity + 0.04 and sc3 > max(sc1_full, sc2) + 0.08:
+            triple_words = len(triple_text.split())
+            clean3_words = len(txt3.split()) if txt3 else 1
+            if (
+                triple_words <= clean3_words * 1.25 + 2
+                and sc3 >= min_similarity + 0.04
+                and sc3 > max(sc1_full, sc2) + 0.08
+            ):
                 merged3_win = True
 
         if merged3_win:
             src_slice = [cur, timed_lines[i + 1], timed_lines[i + 2]]
-            aligned.append(
-                LyricLineSchema(
-                    start=cur.start,
-                    end=timed_lines[i + 2].end,
-                    text=txt3,
-                    words=_project_word_timestamps(src_slice, txt3),
+            aligned_records.append(
+                (
+                    LyricLineSchema(
+                        start=cur.start,
+                        end=timed_lines[i + 2].end,
+                        text=txt3,
+                        words=_project_word_timestamps(src_slice, txt3),
+                    ),
+                    idx3,
+                    src_slice,
                 )
             )
             last_clean_idx = idx3
@@ -752,46 +781,173 @@ def align_whisper_with_clean_lyrics(
             i += 3
         elif merged2_win:
             src_slice = [cur, timed_lines[i + 1]]
-            aligned.append(
-                LyricLineSchema(
-                    start=cur.start,
-                    end=timed_lines[i + 1].end,
-                    text=txt2,
-                    words=_project_word_timestamps(src_slice, txt2),
+            aligned_records.append(
+                (
+                    LyricLineSchema(
+                        start=cur.start,
+                        end=timed_lines[i + 1].end,
+                        text=txt2,
+                        words=_project_word_timestamps(src_slice, txt2),
+                    ),
+                    idx2,
+                    src_slice,
                 )
             )
             last_clean_idx = idx2
             matched_count += 1
             i += 2
         elif sc1_full >= min_similarity and sc1_full >= sc1 - 0.04 and idx1_full >= 0:
-            aligned.append(
-                LyricLineSchema(
-                    start=cur.start,
-                    end=cur.end,
-                    text=txt1_full,
-                    words=_project_word_timestamps([cur], txt1_full),
+            aligned_records.append(
+                (
+                    LyricLineSchema(
+                        start=cur.start,
+                        end=cur.end,
+                        text=txt1_full,
+                        words=_project_word_timestamps([cur], txt1_full),
+                    ),
+                    idx1_full,
+                    [cur],
                 )
             )
             last_clean_idx = idx1_full
             matched_count += 1
             i += 1
         elif sc1 >= min_similarity and idx1 >= 0:
-            aligned.append(
-                LyricLineSchema(
-                    start=cur.start,
-                    end=cur.end,
-                    text=txt1,
-                    words=_project_word_timestamps([cur], txt1),
+            aligned_records.append(
+                (
+                    LyricLineSchema(
+                        start=cur.start,
+                        end=cur.end,
+                        text=txt1,
+                        words=_project_word_timestamps([cur], txt1),
+                    ),
+                    idx1,
+                    [cur],
                 )
             )
             last_clean_idx = idx1
             matched_count += 1
             i += 1
         else:
-            aligned.append(cur)
+            aligned_records.append((cur, None, [cur]))
             i += 1
 
-    return aligned, matched_count
+    # Pass 2A — Sửa câu bị Whisper nghe sai nặng khi nằm kẹp giữa (hoặc sát cạnh) các câu đã khớp chắc chắn
+    num_rec = len(aligned_records)
+    for k in range(num_rec):
+        line_obj, c_idx, src_slice = aligned_records[k]
+        if c_idx is not None:
+            continue
+
+        # Trường hợp 1: Kẹp chặt giữa clean[prev_c] và clean[next_c] với đúng số dòng bị sai (1 hoặc 2 dòng)
+        prev_c = aligned_records[k - 1][1] if k > 0 else None
+        next_c = aligned_records[k + 1][1] if k + 1 < num_rec else None
+        if prev_c is not None and next_c is not None and next_c - prev_c == 2:
+            target_c = prev_c + 1
+            if 0 <= target_c < len(clean_lines):
+                fixed_text = clean_lines[target_c]
+                aligned_records[k] = (
+                    LyricLineSchema(
+                        start=line_obj.start,
+                        end=line_obj.end,
+                        text=fixed_text,
+                        words=_project_word_timestamps(src_slice, fixed_text),
+                    ),
+                    target_c,
+                    src_slice,
+                )
+                matched_count += 1
+                continue
+
+        # Trường hợp 2: Nằm ngay trước hoặc sau 1 câu đã khớp và có độ tương đồng ngữ âm >= 0.34
+        neighbor_candidates: list[int] = []
+        if prev_c is not None and prev_c + 1 < len(clean_lines):
+            neighbor_candidates.append(prev_c + 1)
+        if next_c is not None and next_c - 1 >= 0:
+            neighbor_candidates.append(next_c - 1)
+        for cand_c in neighbor_candidates:
+            cand_text = clean_lines[cand_c]
+            if _line_similarity(line_obj.text, cand_text) >= 0.34:
+                aligned_records[k] = (
+                    LyricLineSchema(
+                        start=line_obj.start,
+                        end=line_obj.end,
+                        text=cand_text,
+                        words=_project_word_timestamps(src_slice, cand_text),
+                    ),
+                    cand_c,
+                    src_slice,
+                )
+                matched_count += 1
+                break
+
+    # Pass 2B — Tự điền 1 câu bị Whisper bỏ sót khi 2 dòng liên tiếp khớp clean[c] và clean[c+2]
+    final_lines: list[LyricLineSchema] = []
+    for k, (line_obj, c_idx, _src) in enumerate(aligned_records):
+        if k + 1 < num_rec and c_idx is not None:
+            next_line, next_c, _ = aligned_records[k + 1]
+            if next_c is not None and next_c == c_idx + 2:
+                missing_text = clean_lines[c_idx + 1]
+                gap_between = next_line.start - line_obj.end
+                span_total = next_line.start - line_obj.start
+
+                # Chỉ tự điền khi khoảng thời gian giữa 2 câu đủ hợp lý (không phải đoạn gian tấu > 14s)
+                if 1.0 <= span_total <= 14.0:
+                    if gap_between >= 1.25:
+                        # Câu bị thiếu nằm gọn trong khoảng trống Whisper bỏ qua
+                        m_start = round(line_obj.end + 0.1, 3)
+                        m_end = round(max(m_start + 0.5, next_line.start - 0.1), 3)
+                        final_lines.append(line_obj)
+                        final_lines.append(
+                            LyricLineSchema(
+                                start=m_start,
+                                end=m_end,
+                                text=missing_text,
+                                words=_project_word_timestamps(
+                                    [LyricLineSchema(start=m_start, end=m_end, text=missing_text)],
+                                    missing_text,
+                                ),
+                            )
+                        )
+                        matched_count += 1
+                        continue
+                    elif span_total >= 2.2:
+                        # Câu trước và câu bị thiếu nằm liền nhau trong span [line_obj.start .. next_line.start]
+                        w1 = max(1, len(line_obj.text.split()))
+                        w2 = max(1, len(missing_text.split()))
+                        split_t = round(
+                            line_obj.start + span_total * (w1 / (w1 + w2)),
+                            3,
+                        )
+                        first_trimmed = LyricLineSchema(
+                            start=line_obj.start,
+                            end=max(line_obj.start + 0.4, split_t),
+                            text=line_obj.text,
+                            words=_project_word_timestamps(
+                                [LyricLineSchema(start=line_obj.start, end=max(line_obj.start + 0.4, split_t), text=line_obj.text)],
+                                line_obj.text,
+                            ),
+                        )
+                        m_start = first_trimmed.end
+                        m_end = round(max(m_start + 0.4, next_line.start - 0.08), 3)
+                        final_lines.append(first_trimmed)
+                        final_lines.append(
+                            LyricLineSchema(
+                                start=m_start,
+                                end=m_end,
+                                text=missing_text,
+                                words=_project_word_timestamps(
+                                    [LyricLineSchema(start=m_start, end=m_end, text=missing_text)],
+                                    missing_text,
+                                ),
+                            )
+                        )
+                        matched_count += 1
+                        continue
+
+        final_lines.append(line_obj)
+
+    return final_lines, matched_count
 
 
 def fetch_lyrics_for_song(

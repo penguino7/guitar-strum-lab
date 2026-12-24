@@ -226,6 +226,50 @@ def test_align_whisper_with_clean_lyrics_fixes_vietnamese_typos_and_merges_split
     assert aligned[4].text == "Như anh được sống giây phút đầu tiên"
 
 
+def test_align_does_not_swallow_complete_line_into_following_two_lines():
+    whisper_lines = [
+        LyricLineSchema(start=56.1, end=59.4, text="Những nhóm nhàn chớm quên,"),
+        LyricLineSchema(start=60.5, end=63.0, text="vẫn trong ngân mặt em,"),
+        LyricLineSchema(start=64.2, end=66.8, text="đang nhìn về anh"),
+    ]
+    clean_lines = [
+        "Những nhọc nhằn chớm quen",
+        "Vẫn trong ngần mắt em đang nhìn về anh",
+    ]
+
+    aligned, matched = align_whisper_with_clean_lyrics(whisper_lines, clean_lines)
+    assert matched == 2
+    assert len(aligned) == 2
+    assert aligned[0].text == "Những nhọc nhằn chớm quen"
+    assert aligned[1].text == "Vẫn trong ngần mắt em đang nhìn về anh"
+
+
+def test_align_repairs_sandwiched_gibberish_and_infills_missing_line():
+    whisper_lines = [
+        LyricLineSchema(start=49.9, end=53.4, text="Tôi quên đi năm tháng"),
+        LyricLineSchema(start=54.3, end=57.8, text="Cần thêm mùi rượu vang"),
+        LyricLineSchema(start=58.7, end=62.4, text="Anh có nghe thấy"),
+        LyricLineSchema(start=63.2, end=64.7, text="những đẻo hoạch tươi ngồi."),
+        LyricLineSchema(start=65.3, end=66.8, text="Ngân vang đâu đây"),
+    ]
+    clean_lines = [
+        "Tôi quên đi năm tháng",
+        "Yêu thương không còn",
+        "Cần thêm mùi rượu vang",
+        "Anh có nghe thấy",
+        "Tiếng réo gọi tâm hồn",
+        "Ngân vang đâu đây",
+    ]
+
+    aligned, _matched = align_whisper_with_clean_lyrics(whisper_lines, clean_lines)
+    texts = [line.text for line in aligned]
+    assert texts == clean_lines
+    # Câu bị điền "Yêu thương không còn" phải nằm gọn giữa 49.9s và 54.3s
+    assert 50.5 <= aligned[1].start < aligned[1].end <= 54.3
+    # Câu kẹp giữa bị nghe sai nặng phải được sửa thành "Tiếng réo gọi tâm hồn" giữ nguyên mốc 63.2..64.7
+    assert aligned[4].start == 63.2 and aligned[4].end == 64.7
+
+
 def test_section_labels_are_smoothed_in_four_bar_phrases():
     sr = 22050
     bpm = 100.0
