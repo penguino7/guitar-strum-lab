@@ -91,8 +91,8 @@ export const RHYTHM_PATTERNS: RhythmPattern[] = [
     style: 'ballad',
     timeSignature: '4/4',
     energy: 'high',
-    description: 'Mẫu quạt kinh điển ↓  ↓ ↑  ↑ ↓ ↑, dày tiếng và giàu cảm xúc.',
-    steps: ['D', '-', '-', '-', 'D', '-', 'U', '-', '-', '-', 'U', '-', 'D', '-', 'U', '-'],
+    description: 'Mẫu quạt kinh điển ↓  ↓ ↑  ↑ ↓ ↑ có độ nhấn nhá mạnh–nhẹ tự nhiên.',
+    steps: ['D', '-', '-', '-', 'd', '-', 'U', '-', '-', '-', 'U', '-', 'D', '-', 'U', '-'],
   },
   {
     id: 'ballad-chuck',
