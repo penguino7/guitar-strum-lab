@@ -12,6 +12,7 @@ interface ChordSummaryPanelProps {
   capo: number;
   onSelectChord: (symbol: string) => void;
   onChangeColorLevel: (level: ColorLevel) => void;
+  onPreviewChord?: (symbol: string) => void;
 }
 
 export function ChordSummaryPanel({
@@ -22,6 +23,7 @@ export function ChordSummaryPanel({
   capo,
   onSelectChord,
   onChangeColorLevel,
+  onPreviewChord,
 }: ChordSummaryPanelProps) {
   const activeSummary = chords.find((c) => c.symbol === selectedChord) ?? chords[0];
   const diagramSymbol = activeSummary?.symbol ?? selectedChord;
@@ -76,6 +78,7 @@ export function ChordSummaryPanel({
           baseSymbol={activeSummary?.baseSymbol}
           colorNote={selectedColorNote}
           capo={capo}
+          onPreviewChord={onPreviewChord ? () => onPreviewChord(diagramSymbol) : undefined}
         />
       </div>
     </section>

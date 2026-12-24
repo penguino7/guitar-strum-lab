@@ -1,3 +1,4 @@
+import { Volume2 } from 'lucide-react';
 import type { GuitarVoicing } from '@/types/song';
 
 interface ChordDiagramProps {
@@ -5,11 +6,18 @@ interface ChordDiagramProps {
   baseSymbol?: string;
   colorNote?: string;
   capo?: number;
+  onPreviewChord?: () => void;
 }
 
 const STRING_NAMES = ['E', 'A', 'D', 'G', 'B', 'e'] as const;
 
-export function ChordDiagram({ voicing, baseSymbol, colorNote, capo = 0 }: ChordDiagramProps) {
+export function ChordDiagram({
+  voicing,
+  baseSymbol,
+  colorNote,
+  capo = 0,
+  onPreviewChord,
+}: ChordDiagramProps) {
   const pressedFrets = voicing.frets.filter((f) => f > 0);
   const minFret = pressedFrets.length > 0 ? Math.min(...pressedFrets) : 1;
   const maxFret = pressedFrets.length > 0 ? Math.max(...pressedFrets) : 1;
@@ -148,12 +156,24 @@ export function ChordDiagram({ voicing, baseSymbol, colorNote, capo = 0 }: Chord
 
       {/* Thông tin chi tiết thế bấm */}
       <div className="flex-1 space-y-2 text-center sm:text-left">
-        <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
-          <span className="text-xl font-extrabold text-ink">{voicing.symbol}</span>
-          {baseSymbol && baseSymbol !== voicing.symbol && (
-            <span className="rounded-full bg-teal-soft px-2.5 py-0.5 text-[11px] font-semibold text-teal-brand">
-              từ {baseSymbol}
-            </span>
+        <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xl font-extrabold text-ink">{voicing.symbol}</span>
+            {baseSymbol && baseSymbol !== voicing.symbol && (
+              <span className="rounded-full bg-teal-soft px-2.5 py-0.5 text-[11px] font-semibold text-teal-brand">
+                từ {baseSymbol}
+              </span>
+            )}
+          </div>
+          {onPreviewChord && (
+            <button
+              type="button"
+              onClick={onPreviewChord}
+              className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-teal-brand/30 bg-white px-2.5 py-1 text-xs font-semibold text-teal-brand transition hover:bg-teal-brand hover:text-white"
+            >
+              <Volume2 className="h-3.5 w-3.5" />
+              Nghe thử
+            </button>
           )}
         </div>
 

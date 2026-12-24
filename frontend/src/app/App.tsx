@@ -1,12 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Guitar, Minus, Plus } from 'lucide-react';
 import { MOCK_SONGS } from '@/lib/mockSong';
-import type { ColorLevel, RhythmStyle } from '@/types/song';
+import type { ColorLevel, RhythmPattern, RhythmStyle } from '@/types/song';
 import {
   buildColoredBars,
   ChordSummaryPanel,
   ChordTimeline,
+  getGuitarVoicing,
   summarizeChords,
+  voicingToMidiNotes,
   type LoopRange,
 } from '@/features/chord-harmony';
 import {
@@ -16,11 +18,20 @@ import {
   RHYTHM_STYLE_META,
   type VariationMode,
 } from '@/features/rhythm-variations';
+import {
+  guitarAudio,
+  GuitarPlaybackScheduler,
+  PlayerBar,
+  type GuitarTone,
+  type PlayableBar,
+  type PlaybackStateSnapshot,
+} from '@/features/guitar-player';
 
 export function App() {
   const [selectedSongIdx, setSelectedSongIdx] = useState(0);
   const song = MOCK_SONGS[selectedSongIdx];
 
+  // State hợp âm & Capo
   const [capo, setCapo] = useState<number>(song.suggestedCapo);
   const [colorLevel, setColorLevel] = useState<ColorLevel>('acoustic');
   const [selectedChord, setSelectedChord] = useState<string>('');
@@ -28,30 +39,26 @@ export function App() {
   const [loopRange, setLoopRange] = useState<LoopRange | null>(null);
   const [barsPerSegment, setBarsPerSegment] = useState<number>(4);
 
-  // State của feature rhythm-variations
+  // State điệu & biến thể
   const [selectedStyle, setSelectedStyle] = useState<RhythmStyle>(song.suggestedRhythm);
   const [variationMode, setVariationMode] = useState<VariationMode>('auto');
   const [fixedPatternId, setFixedPatternId] = useState<string>(
     getPatternsForStyle(song.suggestedRhythm)[0].id,
   );
 
-  const handleSwitchSong = (idx: number) => {
-    const nextSong = MOCK_SONGS[idx];
-    setSelectedSongIdx(idx);
-    setCapo(nextSong.suggestedCapo);
-    setSelectedChord('');
-    setSelectedColorNote(undefined);
-    setLoopRange(null);
-    setSelectedStyle(nextSong.suggestedRhythm);
-    setVariationMode('auto');
-    setFixedPatternId(getPatternsForStyle(nextSong.suggestedRhythm)[0].id);
-  };
+  // State bộ phát tiếng Guitar
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isLoadingAudio, setIsLoadingAudio] = useState(false);
+  const [bpm, setBpm] = useState<number>(song.bpm);
+  const [guitarTone, setGuitarTone] = useState<GuitarTone>('acoustic_guitar_steel');
+  const [metronomeEnabled, setMetronomeEnabled] = useState<boolean>(false);
+  const [volume, setVolume] = useState<number>(85);
+  const [activeBarIndex, setActiveBarIndex] = useState<number | undefined>(undefined);
+  const [activeStepIndex, setActiveStepIndex] = useState<number | undefined>(undefined);
+  const [playingChordSymbol, setPlayingChordSymbol] = useState<string | undefined>(undefined);
+  const [playingPattern, setPlayingPattern] = useState<RhythmPattern | undefined>(undefined);
 
-  const handleChangeStyle = (nextStyle: RhythmStyle) => {
-    setSelectedStyle(nextStyle);
-    const patterns = getPatternsForStyle(nextStyle);
-    setFixedPatternId(patterns[0].id);
-  };
+  const schedulerRef = useRef<GuitarPlaybackScheduler | null>(null);
 
   const { playKey, coloredBars } = useMemo(
     () => buildColoredBars(song.bars, song.key, capo, colorLevel),
@@ -70,12 +77,130 @@ export function App() {
     return chordSummary[0]?.symbol ?? playKey;
   }, [chordSummary, selectedChord, playKey]);
 
-  // Mẫu nhịp đang xem trước trên thanh "Cách đánh 1 ô nhịp"
-  const previewEnergy = loopRange ? coloredBars[loopRange.startBar]?.energy ?? 'low' : 'low';
-  const activePattern = useMemo(
-    () => resolvePatternForBar(selectedStyle, previewEnergy, variationMode, fixedPatternId),
-    [selectedStyle, previewEnergy, variationMode, fixedPatternId],
+  // Chuẩn bị danh sách ô nhịp kèm thế bấm MIDI & mẫu điệu tương ứng cho Scheduler
+  const playableBars: PlayableBar[] = useMemo(
+    () =>
+      coloredBars.map((bar) => ({
+        barIndex: bar.barIndex,
+        pattern: resolvePatternForBar(selectedStyle, bar.energy, variationMode, fixedPatternId),
+        chords: bar.chords.map((evt) => {
+          const voicing = getGuitarVoicing(evt.displayChord);
+          return {
+            beat: evt.beat,
+            symbol: evt.displayChord,
+            midiNotes: voicingToMidiNotes(voicing, capo),
+            bassString: voicing.bassString,
+          };
+        }),
+      })),
+    [coloredBars, selectedStyle, variationMode, fixedPatternId, capo],
   );
+
+  // Lưu snapshot mới nhất vào ref để Scheduler đọc real-time không cần khởi động lại
+  const snapshotRef = useRef<PlaybackStateSnapshot>({
+    bpm,
+    beatsPerBar: song.beatsPerBar,
+    bars: playableBars,
+    loopRange,
+    metronomeEnabled,
+  });
+
+  snapshotRef.current = {
+    bpm,
+    beatsPerBar: song.beatsPerBar,
+    bars: playableBars,
+    loopRange,
+    metronomeEnabled,
+  };
+
+  useEffect(() => {
+    const scheduler = new GuitarPlaybackScheduler(
+      guitarAudio,
+      () => snapshotRef.current,
+      (evt) => {
+        setActiveBarIndex(evt.barIndex);
+        setActiveStepIndex(evt.stepIndex);
+        setPlayingChordSymbol(evt.chordSymbol);
+        setPlayingPattern(evt.pattern);
+      },
+      () => {
+        setIsPlaying(false);
+        setActiveBarIndex(undefined);
+        setActiveStepIndex(undefined);
+        setPlayingChordSymbol(undefined);
+        setPlayingPattern(undefined);
+      },
+    );
+    schedulerRef.current = scheduler;
+    return () => {
+      scheduler.stop();
+    };
+  }, []);
+
+  const handleTogglePlay = async () => {
+    const scheduler = schedulerRef.current;
+    if (!scheduler) return;
+
+    if (isPlaying) {
+      scheduler.stop();
+      return;
+    }
+
+    setIsLoadingAudio(true);
+    try {
+      guitarAudio.setTone(guitarTone);
+      guitarAudio.setVolume(volume / 100);
+      await guitarAudio.ensureLoaded(guitarTone);
+      setIsPlaying(true);
+      await scheduler.start(loopRange ? loopRange.startBar : 0);
+    } finally {
+      setIsLoadingAudio(false);
+    }
+  };
+
+  const handlePreviewChord = (symbol: string) => {
+    const voicing = getGuitarVoicing(symbol);
+    guitarAudio.setTone(guitarTone);
+    guitarAudio.setVolume(volume / 100);
+    void guitarAudio.previewChord(voicingToMidiNotes(voicing, capo), voicing.bassString);
+  };
+
+  const handleSwitchSong = (idx: number) => {
+    schedulerRef.current?.stop();
+    const nextSong = MOCK_SONGS[idx];
+    setSelectedSongIdx(idx);
+    setCapo(nextSong.suggestedCapo);
+    setBpm(nextSong.bpm);
+    setSelectedChord('');
+    setSelectedColorNote(undefined);
+    setLoopRange(null);
+    setSelectedStyle(nextSong.suggestedRhythm);
+    setVariationMode('auto');
+    setFixedPatternId(getPatternsForStyle(nextSong.suggestedRhythm)[0].id);
+  };
+
+  const handleChangeStyle = (nextStyle: RhythmStyle) => {
+    setSelectedStyle(nextStyle);
+    const patterns = getPatternsForStyle(nextStyle);
+    setFixedPatternId(patterns[0].id);
+  };
+
+  const handleChangeTone = (nextTone: GuitarTone) => {
+    setGuitarTone(nextTone);
+    guitarAudio.setTone(nextTone);
+  };
+
+  const handleChangeVolume = (nextVol: number) => {
+    setVolume(nextVol);
+    guitarAudio.setVolume(nextVol / 100);
+  };
+
+  // Khi đang phát, hiển thị đúng biến thể đang đánh; khi dừng, xem trước theo đoạn loop
+  const previewEnergy = loopRange ? coloredBars[loopRange.startBar]?.energy ?? 'low' : 'low';
+  const activePattern =
+    isPlaying && playingPattern
+      ? playingPattern
+      : resolvePatternForBar(selectedStyle, previewEnergy, variationMode, fixedPatternId);
 
   return (
     <div className="min-h-screen bg-paper text-ink">
@@ -259,24 +384,46 @@ export function App() {
                 .flatMap((b) => b.chords)
                 .find((c) => c.displayChord === symbol);
               setSelectedColorNote(found?.colorNote);
+              handlePreviewChord(symbol);
             }}
             onChangeColorLevel={(nextLevel) => {
               setColorLevel(nextLevel);
               setSelectedColorNote(undefined);
             }}
+            onPreviewChord={handlePreviewChord}
           />
         </div>
 
-        {/* Bước 3: Thanh Cách đánh 1 ô nhịp & Biến thể điệu */}
+        {/* Thanh Cách đánh 1 ô nhịp & Biến thể điệu (sáng đèn theo nhịp thực tế) */}
         <RhythmPatternPanel
           timeSignature={song.timeSignature}
           beatsPerBar={song.beatsPerBar}
           selectedStyle={selectedStyle}
           variationMode={variationMode}
           activePattern={activePattern}
+          activeStepIndex={activeStepIndex}
           onChangeStyle={handleChangeStyle}
           onChangeVariationMode={setVariationMode}
           onSelectPattern={setFixedPatternId}
+        />
+
+        {/* Bước 4: Thanh phát tiếng Guitar đệm mẫu */}
+        <PlayerBar
+          isPlaying={isPlaying}
+          isLoadingAudio={isLoadingAudio}
+          bpm={bpm}
+          originalBpm={song.bpm}
+          guitarTone={guitarTone}
+          metronomeEnabled={metronomeEnabled}
+          volume={volume}
+          activeBarIndex={activeBarIndex}
+          activeChordSymbol={playingChordSymbol}
+          activePatternName={activePattern.name}
+          onTogglePlay={() => void handleTogglePlay()}
+          onChangeBpm={setBpm}
+          onChangeTone={handleChangeTone}
+          onToggleMetronome={() => setMetronomeEnabled((m) => !m)}
+          onChangeVolume={handleChangeVolume}
         />
 
         {/* Lưới Hợp âm theo phách + Thanh Tập từng đoạn (Loop) */}
@@ -284,11 +431,13 @@ export function App() {
           bars={coloredBars}
           beatsPerBar={song.beatsPerBar}
           selectedChord={effectiveSelectedChord}
+          activeBarIndex={activeBarIndex}
           loopRange={loopRange}
           barsPerSegment={barsPerSegment}
           onSelectChord={(symbol, colorNote) => {
             setSelectedChord(symbol);
             setSelectedColorNote(colorNote);
+            handlePreviewChord(symbol);
           }}
           onChangeLoopRange={setLoopRange}
           onChangeBarsPerSegment={setBarsPerSegment}
