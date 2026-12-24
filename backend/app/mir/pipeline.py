@@ -8,7 +8,7 @@ from pathlib import Path
 import librosa
 
 from app.core.config import settings
-from app.mir.beat_tracker import track_beats_and_bars
+from app.mir.beat_tracker import realign_bars_to_chords, track_beats_and_bars
 from app.mir.chord_detector import detect_chords, format_bars_with_chords
 from app.mir.key_capo import detect_key_and_capo
 from app.mir.rhythm_classifier import classify_rhythm
@@ -47,6 +47,9 @@ def analyze_audio_file(
 
     report(65, "Đang nhận diện hợp âm theo phách (Chroma CQT + Viterbi)...")
     chord_res = detect_chords(y, int(sr), beat_res)
+
+    report(76, "Đang căn chỉnh lại phách 1 theo điểm chuyển hợp âm...")
+    beat_res = realign_bars_to_chords(beat_res, chord_res.beat_chord_ids)
 
     report(82, "Đang xác định Tông bài hát và tính ngăn Capo tối ưu...")
     key_capo = detect_key_and_capo(chord_res.global_chroma, chord_res.beat_chord_ids)
