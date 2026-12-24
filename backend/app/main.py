@@ -4,7 +4,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from app.analysis.router import router as analysis_router
 from app.core.config import settings
+from app.songs.router import router as songs_router
 
 
 def create_app() -> FastAPI:
@@ -23,6 +25,10 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # Đăng ký các module API theo chuẩn FastAPI Modular
+    app.include_router(songs_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(analysis_router, prefix=settings.API_V1_PREFIX)
 
     # Phục vụ các file audio đã tải/tách trong storage/cache/
     app.mount(

@@ -22,6 +22,7 @@ class CamelModel(BaseModel):
 TimeSignature = Literal["4/4", "3/4", "6/8"]
 EnergyLevel = Literal["low", "medium", "high"]
 SectionType = Literal["intro", "verse", "pre-chorus", "chorus", "bridge", "outro"]
+LyricsSource = Literal["youtube", "lrclib", "custom"]
 RhythmStyle = Literal[
     "ballad",
     "funk",
@@ -32,6 +33,12 @@ RhythmStyle = Literal[
     "bossa-nova",
     "valse",
 ]
+
+
+class LyricLineSchema(CamelModel):
+    start: float = Field(..., ge=0.0, description="Thời điểm bắt đầu câu hát (giây)")
+    end: float = Field(..., ge=0.0, description="Thời điểm kết thúc câu hát (giây)")
+    text: str = Field(..., description="Nội dung câu hát")
 
 
 class ChordEventSchema(CamelModel):
@@ -74,9 +81,26 @@ class SongAnalysisSchema(CamelModel):
     rhythm_predictions: list[RhythmPredictionSchema] = Field(default_factory=list)
     beats: list[float] = Field(default_factory=list)
     bars: list[BarSchema] = Field(default_factory=list)
+    lyrics: list[LyricLineSchema] = Field(default_factory=list)
+    lyrics_source: LyricsSource | None = None
     audio_urls: AudioUrlsSchema | None = None
     analyzed_at: str | None = None
     processing_seconds: float | None = None
+
+
+class FetchLyricsRequest(CamelModel):
+    query: str | None = Field(default=None, description="Từ khóa tìm kiếm tùy chỉnh trên LRCLIB")
+    source: Literal["auto", "youtube", "lrclib"] = Field(default="auto")
+
+
+class UpdateLyricsRequest(CamelModel):
+    raw_lrc: str | None = Field(default=None, description="Chuỗi lời định dạng .lrc hoặc lời thuần")
+    offset_seconds: float = Field(default=0.0, description="Dịch thời gian lời bài hát (+/- giây)")
+    from_index: int = Field(
+        default=0,
+        ge=0,
+        description="Chỉ dịch từ dòng thứ from_index trở về sau (giữ nguyên các câu đã khớp phía trước)",
+    )
 
 
 class SongSummarySchema(CamelModel):
