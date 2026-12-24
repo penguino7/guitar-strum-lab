@@ -1,8 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Guitar, Headphones, Minus, Plus } from 'lucide-react';
+import { ArrowRight, Guitar, Headphones, Loader2, Minus, Plus, Sparkles } from 'lucide-react';
 import { resolveMediaUrl } from '@/lib/apiClient';
 import { MOCK_SONGS } from '@/lib/mockSong';
-import type { ColorLevel, RhythmPattern, RhythmStyle, SongAnalysis } from '@/types/song';
+import type {
+  AnalysisJobStatus,
+  ColorLevel,
+  RhythmPattern,
+  RhythmStyle,
+  SongAnalysis,
+} from '@/types/song';
 import {
   buildColoredBars,
   ChordSummaryPanel,
@@ -27,12 +33,16 @@ import {
 } from '@/features/guitar-player';
 import { PracticeStudio, type PracticeLaunchPayload } from '@/features/practice';
 import {
+  fetchJobStatus,
+  fetchSongById,
   fetchSongLyrics,
   SongLibraryPanel,
+  startAiEnhanceSong,
   updateSongLyrics,
 } from '@/features/song-analysis';
 
 type ActiveTab = 'library' | 'song' | 'practice';
+type AudioTrackMode = 'original' | 'vocals' | 'accompaniment';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('library');
@@ -68,8 +78,14 @@ export function App() {
   const [isOriginalPlaying, setIsOriginalPlaying] = useState(false);
   const [originalTimeSec, setOriginalTimeSec] = useState<number | undefined>(undefined);
   const [audioSpeed, setAudioSpeed] = useState<number>(1);
+  const [audioTrack, setAudioTrack] = useState<AudioTrackMode>('original');
   const [isFetchingLyrics, setIsFetchingLyrics] = useState(false);
   const [lyricsError, setLyricsError] = useState<string | null>(null);
+
+  // Tiến trình nâng cấp AI GPU (Demucs tách giọng + Whisper khớp lời) ngay trong trang bài hát
+  const [aiEnhanceJob, setAiEnhanceJob] = useState<AnalysisJobStatus | null>(null);
+  const [aiEnhanceError, setAiEnhanceError] = useState<string | null>(null);
+  const aiPollRef = useRef<number | null>(null);
 
   const schedulerRef = useRef<GuitarPlaybackScheduler | null>(null);
 
@@ -145,14 +161,23 @@ export function App() {
     schedulerRef.current = scheduler;
     return () => {
       scheduler.stop();
+      if (aiPollRef.current !== null) {
+        window.clearInterval(aiPollRef.current);
+      }
     };
   }, []);
 
   const handleOpenSong = (nextSong: SongAnalysis) => {
     schedulerRef.current?.stop();
     originalAudioRef.current?.pause();
+    if (aiPollRef.current !== null) {
+      window.clearInterval(aiPollRef.current);
+      aiPollRef.current = null;
+    }
     setIsOriginalPlaying(false);
+    setOriginalTimeSec(undefined);
     setAudioSpeed(1);
+    setAudioTrack('original');
     setSong(nextSong);
     setCapo(nextSong.suggestedCapo);
     setBpm(Math.max(40, Math.min(150, Math.round(nextSong.bpm))));
@@ -161,10 +186,89 @@ export function App() {
     setLoopRange(null);
     setSelectedStyle(nextSong.suggestedRhythm);
     setLyricsError(null);
+    setAiEnhanceJob(null);
+    setAiEnhanceError(null);
     setActiveTab('song');
   };
 
   const isDemoSong = MOCK_SONGS.some((m) => m.videoId === song.videoId);
+
+  const handleSwitchAudioTrack = (nextTrack: AudioTrackMode) => {
+    if (nextTrack === audioTrack) return;
+    const prevEl = originalAudioRef.current;
+    const savedTime = prevEl ? prevEl.currentTime : 0;
+    const wasPlaying = prevEl ? !prevEl.paused : false;
+    setAudioTrack(nextTrack);
+
+    window.setTimeout(() => {
+      const nextEl = originalAudioRef.current;
+      if (!nextEl) return;
+      nextEl.playbackRate = audioSpeed;
+      const seekAndResume = () => {
+        try {
+          nextEl.currentTime = savedTime;
+        } catch {
+          // ignore if metadata not yet ready
+        }
+        if (wasPlaying) {
+          void nextEl.play();
+        }
+      };
+      if (nextEl.readyState >= 1) {
+        seekAndResume();
+      } else {
+        nextEl.addEventListener('loadedmetadata', seekAndResume, { once: true });
+      }
+    }, 30);
+  };
+
+  const handleStartAiEnhance = async () => {
+    if (isDemoSong) return;
+    if (aiPollRef.current !== null) {
+      window.clearInterval(aiPollRef.current);
+      aiPollRef.current = null;
+    }
+    setAiEnhanceError(null);
+    try {
+      const job = await startAiEnhanceSong(song.videoId, {
+        runDemucs: true,
+        runWhisper: true,
+      });
+      setAiEnhanceJob(job);
+
+      aiPollRef.current = window.setInterval(async () => {
+        try {
+          const latest = await fetchJobStatus(job.jobId);
+          setAiEnhanceJob(latest);
+          if (latest.status === 'done') {
+            if (aiPollRef.current !== null) {
+              window.clearInterval(aiPollRef.current);
+              aiPollRef.current = null;
+            }
+            const refreshed = await fetchSongById(song.videoId);
+            setSong(refreshed);
+            setBpm(Math.max(40, Math.min(150, Math.round(refreshed.bpm))));
+            setCapo(refreshed.suggestedCapo);
+            setSelectedStyle(refreshed.suggestedRhythm);
+          } else if (latest.status === 'error') {
+            if (aiPollRef.current !== null) {
+              window.clearInterval(aiPollRef.current);
+              aiPollRef.current = null;
+            }
+            setAiEnhanceError(latest.error || latest.message || 'Phân tích AI GPU thất bại.');
+          }
+        } catch (err) {
+          if (aiPollRef.current !== null) {
+            window.clearInterval(aiPollRef.current);
+            aiPollRef.current = null;
+          }
+          setAiEnhanceError(err instanceof Error ? err.message : 'Mất kết nối khi theo dõi tiến độ.');
+        }
+      }, 1000);
+    } catch (err) {
+      setAiEnhanceError(err instanceof Error ? err.message : 'Không thể khởi chạy phân tích AI GPU.');
+    }
+  };
 
   const handleFetchLyrics = async (options?: {
     query?: string;
@@ -367,6 +471,17 @@ export function App() {
       : resolvePatternForBar(selectedStyle, previewEnergy, 'auto');
 
   const originalAudioUrl = resolveMediaUrl(song.audioUrls?.original);
+  const vocalsAudioUrl = resolveMediaUrl(song.audioUrls?.vocals);
+  const accompanimentAudioUrl = resolveMediaUrl(song.audioUrls?.accompaniment);
+  const hasSeparatedStems = Boolean(vocalsAudioUrl && accompanimentAudioUrl);
+  const activeAudioUrl =
+    audioTrack === 'vocals' && vocalsAudioUrl
+      ? vocalsAudioUrl
+      : audioTrack === 'accompaniment' && accompanimentAudioUrl
+        ? accompanimentAudioUrl
+        : originalAudioUrl;
+  const isAiEnhancing =
+    aiEnhanceJob?.status === 'queued' || aiEnhanceJob?.status === 'running';
 
   return (
     <div className="min-h-screen bg-paper text-ink">
@@ -521,6 +636,23 @@ export function App() {
                     </button>
                   </div>
 
+                  {!isDemoSong && (
+                    <button
+                      type="button"
+                      disabled={isAiEnhancing}
+                      onClick={() => void handleStartAiEnhance()}
+                      title="Tách giọng hát (Demucs GPU) + nhận hợp âm sạch + khớp lời từng chữ (Whisper GPU)"
+                      className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-teal-brand/40 bg-teal-soft px-3.5 py-2 text-xs font-bold text-teal-brand transition hover:bg-teal-brand hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {isAiEnhancing ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                      {hasSeparatedStems ? 'Chạy lại AI GPU' : 'Tách giọng & Lời AI (GPU)'}
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={handleSendToPractice}
@@ -532,18 +664,71 @@ export function App() {
                 </div>
               </div>
 
-              {/* Trình phát nhạc gốc đồng bộ với Lưới hợp âm, Sơ đồ tay & Loop */}
-              {originalAudioUrl && (
+              {/* Thanh tiến độ nâng cấp AI GPU (Demucs + Whisper) */}
+              {aiEnhanceJob && isAiEnhancing && (
+                <div className="mt-4 rounded-xl border border-teal-brand/25 bg-teal-soft/65 p-3.5">
+                  <div className="flex items-center justify-between text-xs font-bold text-teal-brand">
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      {aiEnhanceJob.message}
+                    </span>
+                    <span>{aiEnhanceJob.progress}%</span>
+                  </div>
+                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-white">
+                    <div
+                      className="h-full rounded-full bg-teal-brand transition-all duration-300"
+                      style={{ width: `${Math.max(6, aiEnhanceJob.progress)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {aiEnhanceError && (
+                <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
+                  {aiEnhanceError}
+                </div>
+              )}
+
+              {/* Trình phát nhạc gốc / Chỉ giọng hát / Chỉ nhạc nền đồng bộ với Lưới hợp âm, Sơ đồ tay & Loop */}
+              {activeAudioUrl && (
                 <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-border-warm bg-cell/70 px-4 py-2.5">
                   <span className="inline-flex items-center gap-1.5 text-xs font-bold text-ink">
                     <Headphones className="h-4 w-4 text-teal-brand" />
-                    Bản thu gốc
+                    {hasSeparatedStems ? 'Nguồn nghe' : 'Bản thu gốc'}
                   </span>
+
+                  {hasSeparatedStems && (
+                    <div className="inline-flex overflow-hidden rounded-lg border border-border-warm bg-white text-xs font-semibold">
+                      {(
+                        [
+                          { id: 'original', label: 'Cả bài' },
+                          { id: 'vocals', label: 'Chỉ giọng hát' },
+                          { id: 'accompaniment', label: 'Chỉ nhạc nền' },
+                        ] as const
+                      ).map((opt, idx) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleSwitchAudioTrack(opt.id)}
+                          className={`cursor-pointer px-2.5 py-1.5 transition ${
+                            idx > 0 ? 'border-l border-border-warm' : ''
+                          } ${
+                            audioTrack === opt.id
+                              ? 'bg-teal-brand text-white'
+                              : 'text-ink hover:bg-cell'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   <audio
                     ref={originalAudioRef}
-                    key={originalAudioUrl}
+                    key={activeAudioUrl}
                     controls
-                    src={originalAudioUrl}
+                    src={activeAudioUrl}
                     onPlay={() => {
                       schedulerRef.current?.stop();
                       if (originalAudioRef.current) {

@@ -59,6 +59,7 @@ interface ChordTimelineProps {
 const SOURCE_LABELS: Record<LyricsSource, string> = {
   youtube: 'YouTube',
   lrclib: 'LRCLIB',
+  whisper: 'Whisper AI',
   custom: 'Tự nhập',
 };
 
@@ -169,12 +170,46 @@ export function ChordTimeline({
     return flat;
   }, [bars, beatsPerBar]);
 
-  // Chế độ 1 (Lưới ô nhịp): ghép & chia tỷ lệ lời qua các ô nhịp giao nhau thực tế
+  // Chế độ 1 (Lưới ô nhịp): ưu tiên gắn trực tiếp từng từ theo word-level timestamp của Whisper;
+  // nếu chưa có word timestamps thì chia tỷ lệ theo độ giao thời gian của ô nhịp.
   const lyricsByBar = useMemo(() => {
     const map = new Map<number, string[]>();
     if (bars.length === 0 || lyrics.length === 0) return map;
 
+    const findBarForTime = (t: number): ColoredBar | undefined => {
+      const exact = bars.find((b) => t >= b.start && t < b.end);
+      if (exact) return exact;
+      if (t < bars[0].start && bars[0].start - t <= 0.8) return bars[0];
+      const last = bars[bars.length - 1];
+      if (t >= last.end && t - last.end <= 1.2) return last;
+      return undefined;
+    };
+
     for (const line of lyrics) {
+      if (line.words && line.words.length > 0) {
+        // Gom các từ thực tế rơi vào từng ô nhịp theo mốc giữa (start+end)/2 của từng chữ
+        const groups: Array<{ barIndex: number; tokens: string[] }> = [];
+        for (const w of line.words) {
+          const mid = (w.start + w.end) / 2;
+          const b = findBarForTime(mid);
+          if (!b) continue;
+          const prev = groups[groups.length - 1];
+          if (prev && prev.barIndex === b.barIndex) {
+            prev.tokens.push(w.text);
+          } else {
+            groups.push({ barIndex: b.barIndex, tokens: [w.text] });
+          }
+        }
+        groups.forEach((g, idx) => {
+          const prefix = idx > 0 ? '…' : '';
+          const suffix = idx < groups.length - 1 ? '…' : '';
+          const list = map.get(g.barIndex) ?? [];
+          list.push(`${prefix}${g.tokens.join(' ')}${suffix}`);
+          map.set(g.barIndex, list);
+        });
+        continue;
+      }
+
       const lineEnd = Math.max(line.end, line.start + 0.5);
       const lineDur = Math.max(0.5, lineEnd - line.start);
 
@@ -188,8 +223,7 @@ export function ChordTimeline({
           bestOverlap = overlap;
           bestBar = b;
         }
-        // Chỉ giữ ô nhịp thực sự mang phần đáng kể của câu hát (loại bỏ rìa 0.3s do hát sớm)
-        if (overlap >= 0.45 && overlap >= lineDur * 0.18) {
+        if (overlap >= 0.45 && overlap >= lineDur * 0.14) {
           candidates.push({ barIndex: b.barIndex, overlap });
         }
       }
@@ -214,23 +248,27 @@ export function ChordTimeline({
     return map;
   }, [bars, lyrics]);
 
-  // Chế độ 2 (Lời & Hợp âm kiểu Hợp Âm Chuẩn): đặt hợp âm ngay phía trên chữ nơi hợp âm đổi
+  // Chế độ 2 (Lời & Hợp âm kiểu Hợp Âm Chuẩn): đặt hợp âm rơi đúng vào chữ đang hát tại mốc đổi hợp âm
   const lyricSheetRows = useMemo(() => {
     if (bars.length === 0 || lyrics.length === 0) return [];
 
     return lyrics.map((line, lineIdx) => {
       const lineEnd = Math.max(line.end, line.start + 0.5);
       const lineDur = Math.max(0.5, lineEnd - line.start);
-      const words = line.text.trim().split(/\s+/).filter(Boolean);
+      const timedWords = line.words && line.words.length > 0 ? line.words : null;
+      const words = timedWords
+        ? timedWords.map((w) => w.text)
+        : line.text.trim().split(/\s+/).filter(Boolean);
 
-      // Hợp âm đang vang lên ngay đầu câu (tại start + 0.2s để tránh lấy nhầm rìa câu trước)
-      const probeStart = Math.min(lineEnd - 0.05, line.start + Math.min(0.25, lineDur * 0.15));
+      // Hợp âm đang vang lên ngay lúc bắt đầu chữ đầu tiên
+      const firstWordMid = timedWords
+        ? (timedWords[0].start + timedWords[0].end) / 2
+        : Math.min(lineEnd - 0.05, line.start + Math.min(0.25, lineDur * 0.15));
       const initialChord =
-        timedChords.find((c) => probeStart >= c.time && probeStart < c.end) ??
+        timedChords.find((c) => firstWordMid >= c.time && firstWordMid < c.end) ??
         timedChords.find((c) => c.end >= line.start) ??
         timedChords[timedChords.length - 1];
 
-      // Các lần đổi hợp âm xảy ra bên trong câu hát
       const anchorChords: Array<{ wordIdx: number; chord: TimedChord }> = [];
       if (initialChord) {
         anchorChords.push({ wordIdx: 0, chord: initialChord });
@@ -238,12 +276,22 @@ export function ChordTimeline({
 
       let lastSymbol = initialChord?.displayChord;
       for (const tc of timedChords) {
-        if (tc.time <= probeStart + 0.15 || tc.time >= lineEnd - 0.18) continue;
+        // Cho phép bắt cả hợp âm rơi đúng vào chữ ngân cuối câu (tới sát lineEnd - 0.04s)
+        if (tc.time <= firstWordMid + 0.12 || tc.time >= lineEnd - 0.04) continue;
         if (tc.displayChord === lastSymbol) continue;
 
-        const rel = Math.max(0, Math.min(0.99, (tc.time - line.start) / lineDur));
-        const wordIdx =
-          words.length > 1 ? Math.max(1, Math.min(words.length - 1, Math.round(rel * (words.length - 1)))) : 0;
+        let wordIdx = 0;
+        if (timedWords && timedWords.length > 1) {
+          // Tìm đúng chữ mà mốc đổi hợp âm tc.time rơi vào (hoặc chữ gần nhất ngay sau tc.time)
+          const foundIdx = timedWords.findIndex((w) => w.end >= tc.time - 0.12);
+          wordIdx =
+            foundIdx >= 0
+              ? Math.max(1, Math.min(timedWords.length - 1, foundIdx))
+              : timedWords.length - 1;
+        } else if (words.length > 1) {
+          const rel = Math.max(0, Math.min(0.99, (tc.time - line.start) / lineDur));
+          wordIdx = Math.max(1, Math.min(words.length - 1, Math.round(rel * (words.length - 1))));
+        }
 
         const existing = anchorChords.find((a) => a.wordIdx === wordIdx);
         if (!existing) {
@@ -539,15 +587,15 @@ export function ChordTimeline({
             {onSaveCustomLrc && (
               <div className="space-y-1.5 border-t border-border-warm/80 pt-3">
                 <label className="block text-[11px] font-semibold text-ink-muted">
-                  Hoặc dán trực tiếp lời định dạng <code className="font-mono">.lrc</code> (vd:{' '}
-                  <code className="font-mono">[00:15.20] Câu hát đầu tiên...</code>):
+                  Hoặc dán <strong>lời bài hát thuần</strong> (không cần mốc giờ — tự chuẩn hóa chữ
+                  theo mốc Whisper) hay định dạng <code className="font-mono">.lrc</code>:
                 </label>
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <textarea
                     rows={3}
                     value={rawLrcInput}
                     onChange={(e) => setRawLrcInput(e.target.value)}
-                    placeholder="[00:12.50] Dán nội dung .lrc vào đây..."
+                    placeholder="Dán lời bài hát chuẩn (mỗi câu 1 dòng) hoặc lời .lrc [00:12.50]..."
                     className="flex-1 rounded-lg border border-border-warm bg-white px-3 py-2 font-mono text-[11px] text-ink focus:border-teal-brand focus:outline-none"
                   />
                   <button
@@ -560,7 +608,7 @@ export function ChordTimeline({
                     }}
                     className="cursor-pointer self-end rounded-lg bg-teal-brand px-3.5 py-2 font-semibold text-white transition hover:bg-teal-brand/90 disabled:opacity-50"
                   >
-                    Lưu lời .lrc
+                    Chuẩn hóa / Lưu lời
                   </button>
                 </div>
               </div>
@@ -759,13 +807,19 @@ export function ChordTimeline({
                         <button
                           type="button"
                           disabled={isFetchingLyrics}
-                          title="Khớp câu này (và các câu phía sau) đúng vào giây đang phát"
+                          title={`Khớp câu này (${formatTime(row.line.start)}) và các câu sau vào giây đang phát (${formatTime(activeTimeSec)})`}
                           onClick={(e) => {
                             e.stopPropagation();
                             const delta = Number((activeTimeSec - row.line.start).toFixed(2));
-                            if (Math.abs(delta) >= 0.1) {
-                              onShiftLyrics(delta, row.lineIdx);
+                            if (Math.abs(delta) < 0.1) return;
+                            if (Math.abs(delta) > 12) {
+                              const sign = delta > 0 ? '+' : '';
+                              const ok = window.confirm(
+                                `Đang phát ở ${formatTime(activeTimeSec)} nhưng câu này ở ${formatTime(row.line.start)} (lệch ${sign}${delta.toFixed(1)}s).\n\nBạn có chắc muốn dịch câu này và toàn bộ các câu sau đi ${sign}${delta.toFixed(1)}s không?`,
+                              );
+                              if (!ok) return;
                             }
+                            onShiftLyrics(delta, row.lineIdx);
                           }}
                           className="cursor-pointer inline-flex items-center gap-1 rounded-md border border-teal-brand/35 bg-white px-2 py-0.5 text-[10px] font-semibold text-teal-brand opacity-80 transition hover:bg-teal-brand hover:text-white group-hover:opacity-100 disabled:opacity-50"
                         >

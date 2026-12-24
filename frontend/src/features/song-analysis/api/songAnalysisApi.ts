@@ -1,5 +1,5 @@
 import { apiRequest } from '@/lib/apiClient';
-import type { AnalysisJobStatus, SongAnalysis, SongSummary } from '@/types/song';
+import type { AiCapabilities, AnalysisJobStatus, SongAnalysis, SongSummary } from '@/types/song';
 
 export type SongSortBy = 'newest' | 'title' | 'key' | 'rhythm';
 
@@ -9,6 +9,14 @@ export async function checkBackendHealth(): Promise<boolean> {
     return res.status === 'ok';
   } catch {
     return false;
+  }
+}
+
+export async function fetchAiCapabilities(): Promise<AiCapabilities | null> {
+  try {
+    return await apiRequest<AiCapabilities>('/api/v1/analysis/ai-status');
+  } catch {
+    return null;
   }
 }
 
@@ -29,21 +37,44 @@ export async function fetchSongById(videoId: string): Promise<SongAnalysis> {
 export async function startYoutubeAnalysis(
   query: string,
   forceReanalyze = false,
+  useAiGpu = false,
 ): Promise<AnalysisJobStatus> {
   return apiRequest<AnalysisJobStatus>('/api/v1/analysis/youtube', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, forceReanalyze }),
+    body: JSON.stringify({ query, forceReanalyze, useAiGpu }),
   });
 }
 
-export async function startUploadAnalysis(file: File): Promise<AnalysisJobStatus> {
+export async function startUploadAnalysis(
+  file: File,
+  useAiGpu = false,
+): Promise<AnalysisJobStatus> {
   const form = new FormData();
   form.append('file', file);
+  form.append('use_ai_gpu', String(useAiGpu));
   return apiRequest<AnalysisJobStatus>('/api/v1/analysis/upload', {
     method: 'POST',
     body: form,
   });
+}
+
+export async function startAiEnhanceSong(
+  videoId: string,
+  options?: { runDemucs?: boolean; runWhisper?: boolean; forceSeparate?: boolean },
+): Promise<AnalysisJobStatus> {
+  return apiRequest<AnalysisJobStatus>(
+    `/api/v1/analysis/songs/${encodeURIComponent(videoId)}/ai-enhance`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        runDemucs: options?.runDemucs ?? true,
+        runWhisper: options?.runWhisper ?? true,
+        forceSeparate: options?.forceSeparate ?? false,
+      }),
+    },
+  );
 }
 
 export async function fetchJobStatus(jobId: string): Promise<AnalysisJobStatus> {

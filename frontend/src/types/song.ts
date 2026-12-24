@@ -41,7 +41,13 @@ export interface Bar {
   chords: ChordEvent[];
 }
 
-export type LyricsSource = 'youtube' | 'lrclib' | 'custom';
+export type LyricsSource = 'youtube' | 'lrclib' | 'whisper' | 'custom';
+
+export interface LyricWord {
+  start: number;
+  end: number;
+  text: string;
+}
 
 export interface LyricLine {
   /** Thời điểm bắt đầu câu hát (giây) */
@@ -50,6 +56,8 @@ export interface LyricLine {
   end: number;
   /** Nội dung câu hát */
   text: string;
+  /** Mốc thời gian từng từ (nếu có từ Whisper AI) để đặt hợp âm rơi đúng từng chữ */
+  words?: LyricWord[];
 }
 
 export interface RhythmPrediction {
@@ -109,6 +117,13 @@ export interface AnalysisJobStatus {
   message: string;
   videoId?: string | null;
   error?: string | null;
+}
+
+export interface AiCapabilities {
+  cudaAvailable: boolean;
+  deviceName: string;
+  demucsAvailable: boolean;
+  whisperAvailable: boolean;
 }
 
 /**

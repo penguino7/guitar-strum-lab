@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Cpu,
   Loader2,
   Music,
   RefreshCw,
@@ -10,10 +11,11 @@ import {
   Upload,
 } from 'lucide-react';
 import { MOCK_SONGS } from '@/lib/mockSong';
-import type { AnalysisJobStatus, SongAnalysis, SongSummary } from '@/types/song';
+import type { AiCapabilities, AnalysisJobStatus, SongAnalysis, SongSummary } from '@/types/song';
 import { RHYTHM_STYLE_META } from '@/features/rhythm-variations';
 import {
   checkBackendHealth,
+  fetchAiCapabilities,
   fetchJobStatus,
   fetchSongById,
   fetchSongsList,
@@ -35,6 +37,8 @@ const SORT_OPTIONS: Array<{ id: SongSortBy; label: string }> = [
 
 export function SongLibraryPanel({ onOpenSong }: SongLibraryPanelProps) {
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
+  const [aiCaps, setAiCaps] = useState<AiCapabilities | null>(null);
+  const [useAiGpu, setUseAiGpu] = useState(false);
   const [queryInput, setQueryInput] = useState('');
   const [searchFilter, setSearchFilter] = useState('');
   const [sortBy, setSortBy] = useState<SongSortBy>('newest');
@@ -62,10 +66,15 @@ export function SongLibraryPanel({ onOpenSong }: SongLibraryPanelProps) {
       const ok = await checkBackendHealth();
       setBackendOnline(ok);
       if (ok) {
-        const list = await fetchSongsList(searchFilter, sortBy);
+        const [list, caps] = await Promise.all([
+          fetchSongsList(searchFilter, sortBy),
+          fetchAiCapabilities(),
+        ]);
         setSongs(list);
+        setAiCaps(caps);
       } else {
         setSongs([]);
+        setAiCaps(null);
       }
     } catch {
       setBackendOnline(false);
@@ -125,7 +134,7 @@ export function SongLibraryPanel({ onOpenSong }: SongLibraryPanelProps) {
     if (!queryInput.trim()) return;
     setErrorMsg(null);
     try {
-      const job = await startYoutubeAnalysis(queryInput.trim());
+      const job = await startYoutubeAnalysis(queryInput.trim(), false, useAiGpu);
       startPollingJob(job);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Không thể gửi yêu cầu phân tích.');
@@ -138,7 +147,7 @@ export function SongLibraryPanel({ onOpenSong }: SongLibraryPanelProps) {
     if (!file) return;
     setErrorMsg(null);
     try {
-      const job = await startUploadAnalysis(file);
+      const job = await startUploadAnalysis(file, useAiGpu);
       startPollingJob(job);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Không thể tải file lên.');
@@ -176,6 +185,12 @@ export function SongLibraryPanel({ onOpenSong }: SongLibraryPanelProps) {
             <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
               <CheckCircle2 className="h-3.5 w-3.5" />
               Backend MIR sẵn sàng
+            </span>
+          )}
+          {aiCaps?.cudaAvailable && aiCaps.demucsAvailable && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-brand/30 bg-teal-soft px-3 py-1 text-xs font-semibold text-teal-brand">
+              <Cpu className="h-3.5 w-3.5" />
+              GPU: {aiCaps.deviceName}
             </span>
           )}
           {backendOnline === false && (
@@ -246,6 +261,24 @@ export function SongLibraryPanel({ onOpenSong }: SongLibraryPanelProps) {
               Tải file nhạc
             </button>
           </form>
+
+          {aiCaps && (aiCaps.demucsAvailable || aiCaps.whisperAvailable) && (
+            <label className="mt-3 inline-flex cursor-pointer items-center gap-2 rounded-xl border border-teal-brand/20 bg-teal-soft/50 px-3 py-2 text-xs text-ink">
+              <input
+                type="checkbox"
+                checked={useAiGpu}
+                disabled={isAnalyzing}
+                onChange={(e) => setUseAiGpu(e.target.checked)}
+                className="h-3.5 w-3.5 accent-teal-brand"
+              />
+              <span className="font-semibold text-teal-brand">
+                Phân tích sâu AI ({aiCaps.cudaAvailable ? aiCaps.deviceName : 'CPU'})
+              </span>
+              <span className="text-ink-muted">
+                — Tách giọng Demucs + nghe lời Whisper khớp từng chữ (~45–60s)
+              </span>
+            </label>
+          )}
 
           {/* Thanh tiến độ job đang chạy */}
           {activeJob && isAnalyzing && (
