@@ -19,6 +19,7 @@ backend/storage/*.sqlite
 backend/storage/*.db
 *.wav
 *.mp3
+!frontend/public/samples/**/*.mp3
 *.m4a
 *.webm
 

@@ -1,5 +1,10 @@
 export { PlayerBar } from './components/PlayerBar';
-export { guitarAudio, GuitarAudioEngine, type GuitarTone } from './engine/guitarAudio';
+export {
+  guitarAudio,
+  GuitarAudioEngine,
+  GUITAR_TONE_OPTIONS,
+  type GuitarTone,
+} from './engine/guitarAudio';
 export {
   GuitarPlaybackScheduler,
   type PlayableBar,

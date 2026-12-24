@@ -1,5 +1,5 @@
 import { Loader2, Play, Square, Volume2 } from 'lucide-react';
-import type { GuitarTone } from '../engine/guitarAudio';
+import { GUITAR_TONE_OPTIONS, type GuitarTone } from '../engine/guitarAudio';
 
 interface PlayerBarProps {
   isPlaying: boolean;
@@ -129,28 +129,19 @@ export function PlayerBar({
         {/* Loại đàn + Metronome + Âm lượng */}
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="inline-flex overflow-hidden rounded-xl border border-border-warm bg-white text-xs font-semibold">
-            <button
-              type="button"
-              onClick={() => onChangeTone('acoustic_guitar_steel')}
-              className={`cursor-pointer px-2.5 py-1.5 transition ${
-                guitarTone === 'acoustic_guitar_steel'
-                  ? 'bg-teal-brand text-white'
-                  : 'text-ink hover:bg-cell'
-              }`}
-            >
-              Dây sắt
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeTone('acoustic_guitar_nylon')}
-              className={`cursor-pointer border-l border-border-warm px-2.5 py-1.5 transition ${
-                guitarTone === 'acoustic_guitar_nylon'
-                  ? 'bg-teal-brand text-white'
-                  : 'text-ink hover:bg-cell'
-              }`}
-            >
-              Dây nilon
-            </button>
+            {GUITAR_TONE_OPTIONS.map((opt, idx) => (
+              <button
+                key={opt.id}
+                type="button"
+                title={opt.hint}
+                onClick={() => onChangeTone(opt.id)}
+                className={`cursor-pointer px-2.5 py-1.5 transition ${
+                  idx > 0 ? 'border-l border-border-warm' : ''
+                } ${guitarTone === opt.id ? 'bg-teal-brand text-white' : 'text-ink hover:bg-cell'}`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
 
           <button

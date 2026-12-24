@@ -39,6 +39,7 @@ export class GuitarPlaybackScheduler {
   private getSnapshot: () => PlaybackStateSnapshot;
   private onStepVisual: (evt: StepVisualEvent) => void;
   private onStop?: () => void;
+  private onLoopComplete?: () => void;
 
   private isRunning = false;
   private timerId: number | null = null;
@@ -56,11 +57,13 @@ export class GuitarPlaybackScheduler {
     getSnapshot: () => PlaybackStateSnapshot,
     onStepVisual: (evt: StepVisualEvent) => void,
     onStop?: () => void,
+    onLoopComplete?: () => void,
   ) {
     this.audio = audio;
     this.getSnapshot = getSnapshot;
     this.onStepVisual = onStepVisual;
     this.onStop = onStop;
+    this.onLoopComplete = onLoopComplete;
   }
 
   public async start(startAtBar?: number): Promise<void> {
@@ -134,12 +137,12 @@ export class GuitarPlaybackScheduler {
       const currentBeat1Based = Math.floor(this.currentStepIdx / stepsPerBeat) + 1;
       const activeSlot = this.findChordForBeat(bar.chords, currentBeat1Based);
 
-      // Chuyển hợp âm mượt mà: chỉ ngắt dây cũ với fade tự nhiên (decayTime) khi thực sự đổi sang hợp âm khác
+      // Chuyển hợp âm sạch sẽ: ngắt êm toàn bộ dây hợp âm cũ đúng lúc chuyển hợp âm mới để không bị lẫn hòa âm
       const isExactBeatStart = this.currentStepIdx % stepsPerBeat === 0;
       const hasChordChangeHere =
         isExactBeatStart && bar.chords.some((c) => c.beat === currentBeat1Based);
       if (hasChordChangeHere && (this.currentBarPos > 0 || this.currentStepIdx > 0)) {
-        this.audio.stopAll(Math.max(ctx.currentTime, this.nextStepTime + 0.012));
+        this.audio.stopAll(Math.max(ctx.currentTime, this.nextStepTime));
       }
 
       // 1. Lên lịch tiếng Guitar kèm ngữ cảnh nhấn nhá theo phách
@@ -194,6 +197,16 @@ export class GuitarPlaybackScheduler {
 
         if (this.currentBarPos >= endBar) {
           this.currentBarPos = startBar;
+          if (this.onLoopComplete) {
+            const loopCallback = this.onLoopComplete;
+            const loopTimer = window.setTimeout(() => {
+              this.uiTimers.delete(loopTimer);
+              if (this.isRunning) {
+                loopCallback();
+              }
+            }, delayMs);
+            this.uiTimers.add(loopTimer);
+          }
         } else {
           this.currentBarPos++;
         }
