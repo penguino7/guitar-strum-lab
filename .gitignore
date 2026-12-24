@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+backend/venv/
+backend/.venv/
+
+# Runtime storage, audio cache & local DB
+backend/storage/cache/*
+!backend/storage/cache/.gitkeep
+backend/storage/*.sqlite
+backend/storage/*.db
+*.wav
+*.mp3
+*.m4a
+*.webm
+
+# ML models & datasets
+backend/ml/data/
+backend/ml/artifacts/
+*.pkl
+*.joblib
+*.pt
+*.pth
+*.onnx
+
+# Environment & IDE
+.env
+.env.local
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
