@@ -9,6 +9,11 @@ export const RHYTHM_STYLE_META: Record<
     timeSignature: '4/4',
     shortDesc: '4/4 chậm–vừa, rải nhẹ hoặc quạt chả — hợp nhạc trẻ, trữ tình',
   },
+  funk: {
+    label: 'Funk / Groove',
+    timeSignature: '4/4',
+    shortDesc: 'Quạt liên tục móc kép 16 bước xen kẽ chát (×) và đảo phách cực bắt tai',
+  },
   blue: {
     label: 'Blue',
     timeSignature: '4/4',
@@ -61,15 +66,15 @@ export const ACTION_META: Record<StrumAction, ActionDisplayMeta> = {
 };
 
 /**
- * Thư viện mẫu nhịp chuẩn:
+ * Thư viện biến thể điệu đàn phong phú (mỗi điệu 4–7 biến thể bắt tai từ dễ đến nâng cao):
  * - Nhịp 4/4: 16 bước (4 bước / phách, mỗi bước = 1 nốt móc kép 1/16)
  * - Nhịp 6/8 & 3/4: 12 bước (2 bước / phách trong 6/8)
  */
 export const RHYTHM_PATTERNS: RhythmPattern[] = [
-  // ==================== BALLAD (4/4) ====================
+  // ==================== BALLAD (4/4 — 7 biến thể) ====================
   {
     id: 'ballad-low',
-    name: 'Rải nhẹ (Verse)',
+    name: 'Rải Ballad cơ bản',
     style: 'ballad',
     timeSignature: '4/4',
     energy: 'low',
@@ -77,17 +82,35 @@ export const RHYTHM_PATTERNS: RhythmPattern[] = [
     steps: ['B', '-', '3', '-', '2', '-', '3', '-', '1', '-', '3', '-', '2', '-', '3', '-'],
   },
   {
+    id: 'ballad-arp-wave',
+    name: 'Rải sóng lên–xuống',
+    style: 'ballad',
+    timeSignature: '4/4',
+    energy: 'low',
+    description: 'Rải mượt B – 3 – 2 – 1 – 2 – 3 – 1 – 2, cực hợp khoe hợp âm add9 / maj7.',
+    steps: ['B', '-', '3', '-', '2', '-', '1', '-', '2', '-', '3', '-', '1', '-', '2', '-'],
+  },
+  {
     id: 'ballad-medium',
     name: 'Rải móc chập (Pre-Chorus)',
     style: 'ballad',
     timeSignature: '4/4',
     energy: 'medium',
-    description: 'Kết hợp móc chập dây dưới và rải nhanh tạo đà lên điệp khúc.',
+    description: 'Kết hợp móc chập 3 dây dưới và rải nhanh tạo đà lên điệp khúc.',
     steps: ['B', '-', '3', '-', 'P', '-', '3', '-', 'B', '-', '3', '2', '1', '-', '3', '-'],
   },
   {
+    id: 'ballad-bass-strum',
+    name: 'Bass–Strum (khoe Bass dẫn)',
+    style: 'ballad',
+    timeSignature: '4/4',
+    energy: 'medium',
+    description: 'Gảy rõ dây Bass ở phách 1 rồi quạt lướt phần sau — nghe cực rõ D/F#, G/B.',
+    steps: ['B', '-', '-', '-', 'd', '-', 'U', '-', '-', '-', 'U', '-', 'D', '-', 'U', '-'],
+  },
+  {
     id: 'ballad-high',
-    name: 'Quạt Ballad chuẩn (Chorus)',
+    name: 'Quạt Ballad chuẩn',
     style: 'ballad',
     timeSignature: '4/4',
     energy: 'high',
@@ -103,8 +126,73 @@ export const RHYTHM_PATTERNS: RhythmPattern[] = [
     description: 'Thay phách 2 & 4 bằng cú chát (×) để giữ nhịp chắc và hiện đại hơn.',
     steps: ['D', '-', '-', '-', 'X', '-', 'U', '-', '-', '-', 'U', '-', 'X', '-', 'U', '-'],
   },
+  {
+    id: 'ballad-fill-16th',
+    name: 'Quạt dồn móc kép cuối ô',
+    style: 'ballad',
+    timeSignature: '4/4',
+    energy: 'high',
+    description: 'Thêm lướt nhanh ↓ ↑ cuối ô nhịp (bước 14–16) dẫn chuyển hợp âm cực bắt tai.',
+    steps: ['D', '-', '-', '-', 'd', '-', 'U', '-', '-', '-', 'U', '-', 'D', 'U', 'd', 'U'],
+  },
+  {
+    id: 'ballad-continuous',
+    name: 'Quạt Ballad liên tục 16 bước',
+    style: 'ballad',
+    timeSignature: '4/4',
+    energy: 'high',
+    description: 'Tay phải quạt đều liên tục kết hợp chát nhẹ phách 2–4, cực sung cho điệp khúc.',
+    steps: ['D', '-', 'd', 'U', 'X', 'U', 'd', 'U', 'd', 'U', 'd', 'U', 'X', 'U', 'd', 'U'],
+  },
 
-  // ==================== BLUE (4/4) ====================
+  // ==================== FUNK / GROOVE (4/4 — 5 biến thể quạt liên tục bắt tai) ====================
+  {
+    id: 'funk-basic',
+    name: 'Funky 16th "Chika-Chika"',
+    style: 'funk',
+    timeSignature: '4/4',
+    energy: 'medium',
+    description: 'Tay phải quạt liên tục 16 bước xen kẽ chát (×) giòn tan — nền tảng của Funky.',
+    steps: ['D', 'X', 'd', 'U', 'X', 'U', 'd', 'X', 'D', 'X', 'd', 'U', 'X', 'U', 'd', 'U'],
+  },
+  {
+    id: 'funk-get-lucky',
+    name: 'Pop-Funk kiểu "Get Lucky"',
+    style: 'funk',
+    timeSignature: '4/4',
+    energy: 'high',
+    description: 'Đảo phách cực cuốn giữa quạt lên (↑) và chát (×), nghe phát muốn nhún ngay.',
+    steps: ['D', '-', 'X', 'U', 'X', '-', 'd', 'U', '-', 'U', 'X', 'U', 'X', 'U', 'd', 'U'],
+  },
+  {
+    id: 'funk-sync-pop',
+    name: 'Acoustic Funky đảo phách',
+    style: 'funk',
+    timeSignature: '4/4',
+    energy: 'high',
+    description: 'Quạt liên tục nhấn mạnh cú hất lên và chát kép (× ×) cực sắc nét.',
+    steps: ['D', 'X', 'X', 'U', 'X', 'U', 'D', 'X', 'X', 'U', 'd', 'X', 'X', 'U', 'D', 'U'],
+  },
+  {
+    id: 'funk-pendulum',
+    name: 'Quạt liên tục Pop-Funk sung',
+    style: 'funk',
+    timeSignature: '4/4',
+    energy: 'high',
+    description: 'Lắc cổ tay đều ↓ ↑ ↓ ↑ không nghỉ cả ô nhịp, nhấn chát ở phách 2 & 4.',
+    steps: ['D', 'U', 'd', 'U', 'X', 'U', 'd', 'U', 'D', 'U', 'd', 'U', 'X', 'U', 'D', 'U'],
+  },
+  {
+    id: 'funk-bass-slap',
+    name: 'Funky tỉa Bass + Chát',
+    style: 'funk',
+    timeSignature: '4/4',
+    energy: 'low',
+    description: 'Gảy nốt Bass nảy ở phách 1 & 2& rồi chèn quạt chát cực gọn cho Verse Funky.',
+    steps: ['B', 'X', 'd', 'U', 'X', 'U', 'B', 'X', 'd', 'U', 'X', 'U', 'X', 'U', 'd', 'U'],
+  },
+
+  // ==================== BLUE (4/4 — 4 biến thể) ====================
   {
     id: 'blue-low',
     name: 'Rải Blue chậm',
@@ -132,8 +220,17 @@ export const RHYTHM_PATTERNS: RhythmPattern[] = [
     description: 'Quạt dày tiếng với điểm nhấn chát dứt khoát ở phách 2 và 4.',
     steps: ['D', '-', 'd', 'U', 'X', '-', 'U', '-', 'd', '-', 'U', '-', 'X', '-', 'U', '-'],
   },
+  {
+    id: 'blue-sync',
+    name: 'Blue đảo phách phiêu',
+    style: 'blue',
+    timeSignature: '4/4',
+    energy: 'high',
+    description: 'Nhấn mạnh móc ngược phách 2& và 3&, thêm lướt cuối ô đầy groove.',
+    steps: ['D', '-', '-', 'U', 'X', '-', 'U', '-', '-', 'd', 'U', '-', 'X', 'U', 'd', 'U'],
+  },
 
-  // ==================== BOSSA NOVA (4/4) ====================
+  // ==================== BOSSA NOVA (4/4 — 4 biến thể) ====================
   {
     id: 'bossa-low',
     name: 'Bossa Nova cơ bản',
@@ -153,6 +250,15 @@ export const RHYTHM_PATTERNS: RhythmPattern[] = [
     steps: ['B', '-', 'P', '-', '-', 'P', '-', 'B', '-', '-', 'P', '-', 'P', '-', '3', '-'],
   },
   {
+    id: 'bossa-thumb-groove',
+    name: 'Bossa ngón cái chạy bass',
+    style: 'bossa-nova',
+    timeSignature: '4/4',
+    energy: 'medium',
+    description: 'Đánh bass chắc ở phách 1 & 3 kết hợp chập dây đảo phách kiểu Acoustic Jazz.',
+    steps: ['B', '-', '3', 'P', '-', '-', 'P', '-', 'B', '-', '-', 'P', 'B', '-', 'P', '-'],
+  },
+  {
     id: 'bossa-high',
     name: 'Bossa quạt nhẹ có chát',
     style: 'bossa-nova',
@@ -162,7 +268,7 @@ export const RHYTHM_PATTERNS: RhythmPattern[] = [
     steps: ['D', '-', '-', 'U', '-', '-', 'X', '-', 'd', '-', 'U', '-', '-', 'X', '-', 'U'],
   },
 
-  // ==================== DISCO (4/4) ====================
+  // ==================== DISCO (4/4 — 4 biến thể) ====================
   {
     id: 'disco-low',
     name: 'Disco bass–chập nhẹ',
@@ -190,8 +296,17 @@ export const RHYTHM_PATTERNS: RhythmPattern[] = [
     description: 'Thêm quạt lướt móc kép để tăng độ rộn ràng cho điệp khúc.',
     steps: ['D', '-', 'd', 'U', 'X', '-', 'd', 'U', 'D', '-', 'd', 'U', 'X', '-', 'd', 'U'],
   },
+  {
+    id: 'disco-funk',
+    name: 'Disco Funk đảo phách',
+    style: 'disco',
+    timeSignature: '4/4',
+    energy: 'high',
+    description: 'Đảo nhịp ở phách 3 tạo độ nhún kiểu Funk/Pop hiện đại.',
+    steps: ['D', '-', 'U', 'd', 'X', '-', 'U', '-', '-', 'U', 'd', 'U', 'X', '-', 'd', 'U'],
+  },
 
-  // ==================== BOLERO (4/4) ====================
+  // ==================== BOLERO (4/4 — 4 biến thể) ====================
   {
     id: 'bolero-low',
     name: 'Bolero rải chuẩn',
@@ -211,6 +326,15 @@ export const RHYTHM_PATTERNS: RhythmPattern[] = [
     steps: ['B', '-', '-', 'P', '-', 'P', 'X', '-', 'B', '-', 'P', '-', 'B', '-', 'P', '-'],
   },
   {
+    id: 'bolero-arp-sweet',
+    name: 'Bolero rải luyến mềm',
+    style: 'bolero',
+    timeSignature: '4/4',
+    energy: 'medium',
+    description: 'Rải nối mượt các dây 3-2-1 ở nửa sau ô nhịp cho đoạn trữ tình.',
+    steps: ['B', '-', '-', '3', '2', '1', 'P', '-', 'B', '-', '3', '2', 'B', '-', 'P', '-'],
+  },
+  {
     id: 'bolero-high',
     name: 'Bolero quạt nhẹ',
     style: 'bolero',
@@ -220,7 +344,7 @@ export const RHYTHM_PATTERNS: RhythmPattern[] = [
     steps: ['D', '-', '-', 'd', 'U', 'd', 'X', '-', 'D', '-', 'U', '-', 'D', '-', 'U', '-'],
   },
 
-  // ==================== SLOW ROCK (6/8 — 12 bước) ====================
+  // ==================== SLOW ROCK (6/8 — 5 biến thể, 12 bước) ====================
   {
     id: 'slowrock-low',
     name: 'Slow Rock rải 6/8 cơ bản',
@@ -229,6 +353,15 @@ export const RHYTHM_PATTERNS: RhythmPattern[] = [
     energy: 'low',
     description: 'Rải kinh điển B – 3 – 2 – 1 – 2 – 3, mượt mà và dễ tập nhất.',
     steps: ['B', '-', '3', '-', '2', '-', '1', '-', '2', '-', '3', '-'],
+  },
+  {
+    id: 'slowrock-arp-double',
+    name: 'Slow Rock rải dày 12 nốt',
+    style: 'slow-rock',
+    timeSignature: '6/8',
+    energy: 'medium',
+    description: 'Thêm nốt lướt móc kép ở phách 3 và 6 cho tiếng rải bay bổng hơn.',
+    steps: ['B', '-', '3', '-', '2', '3', '1', '-', '2', '-', '3', '2'],
   },
   {
     id: 'slowrock-medium',
@@ -248,8 +381,17 @@ export const RHYTHM_PATTERNS: RhythmPattern[] = [
     description: 'Quạt mạnh ở phách 1 và 4, lướt nhẹ các phách nối cho điệp khúc.',
     steps: ['D', '-', 'd', '-', 'U', '-', 'D', '-', 'd', '-', 'U', '-'],
   },
+  {
+    id: 'slowrock-chuck',
+    name: 'Slow Rock quạt có chát phách 4',
+    style: 'slow-rock',
+    timeSignature: '6/8',
+    energy: 'high',
+    description: 'Nhấn cú chát (×) ở phách 4 tạo độ sâu và chắc nhịp cho điệp khúc 6/8.',
+    steps: ['D', '-', 'd', 'U', 'd', '-', 'X', '-', 'd', 'U', 'd', 'U'],
+  },
 
-  // ==================== VALSE (6/8 hoặc 3/4 — 12 bước) ====================
+  // ==================== VALSE (6/8 hoặc 3/4 — 4 biến thể, 12 bước) ====================
   {
     id: 'valse-low',
     name: 'Valse Bùm – Chát – Chát',
@@ -276,5 +418,14 @@ export const RHYTHM_PATTERNS: RhythmPattern[] = [
     energy: 'high',
     description: 'Quạt xuống phách 1, lướt nhẹ xuống–lên cho cao trào.',
     steps: ['D', '-', '-', '-', 'd', '-', 'U', '-', 'd', '-', 'U', '-'],
+  },
+  {
+    id: 'valse-chuck',
+    name: 'Valse quạt có chát nhẹ',
+    style: 'valse',
+    timeSignature: '6/8',
+    energy: 'high',
+    description: 'Nhấn nhẹ cú chát ở phách 2 giúp nhịp 3 gọn gàng, không bị đều.',
+    steps: ['D', '-', '-', '-', 'X', '-', 'U', '-', 'd', '-', 'U', '-'],
   },
 ];

@@ -12,6 +12,7 @@ export type SectionType = 'intro' | 'verse' | 'pre-chorus' | 'chorus' | 'bridge'
 
 export type RhythmStyle =
   | 'ballad'
+  | 'funk'
   | 'slow-rock'
   | 'blue'
   | 'disco'

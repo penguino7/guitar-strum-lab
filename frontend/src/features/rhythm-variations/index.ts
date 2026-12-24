@@ -7,3 +7,11 @@ export {
   resolvePatternForBar,
   type VariationMode,
 } from './engine/variationEngine';
+export {
+  applyGrooveModifiers,
+  cycleStepAction,
+  generateRandomVariation,
+  DEFAULT_GROOVE_MODIFIERS,
+  STEP_EDIT_PALETTE,
+  type GrooveModifiers,
+} from './engine/variationGenerator';
