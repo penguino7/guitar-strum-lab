@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignLeft,
   Anchor,
+  ArrowDownToLine,
   ChevronLeft,
   ChevronRight,
   LayoutGrid,
@@ -12,6 +13,8 @@ import {
 } from 'lucide-react';
 import type { LyricLine, LyricsSource } from '@/types/song';
 import type { ColoredBar } from '../engine/harmonyEngine';
+import { getGuitarVoicing } from '../engine/voicings';
+import { ChordDiagram } from './ChordDiagram';
 
 export interface LoopRange {
   startBar: number;
@@ -138,9 +141,35 @@ export function ChordTimeline({
   onShiftLyrics,
 }: ChordTimelineProps) {
   const [viewMode, setViewMode] = useState<TimelineViewMode>('grid');
+  const [autoScroll, setAutoScroll] = useState<boolean>(true);
   const [showLyricsTool, setShowLyricsTool] = useState(false);
   const [customQuery, setCustomQuery] = useState('');
   const [rawLrcInput, setRawLrcInput] = useState('');
+  const [hoveredChord, setHoveredChord] = useState<{
+    symbol: string;
+    x: number;
+    y: number;
+    placeBelow: boolean;
+  } | null>(null);
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const userScrollPauseUntilRef = useRef<number>(0);
+
+  const handleChordMouseEnter = (symbol: string, el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    const clampedX = Math.max(82, Math.min(window.innerWidth - 82, rect.left + rect.width / 2));
+    const placeBelow = rect.top < 185;
+    setHoveredChord({
+      symbol,
+      x: clampedX,
+      y: placeBelow ? rect.bottom + 8 : rect.top - 8,
+      placeBelow,
+    });
+  };
+
+  const handleChordMouseLeave = () => {
+    setHoveredChord(null);
+  };
 
   const totalBars = bars.length;
   const hasLyrics = lyrics.length > 0;
@@ -377,6 +406,58 @@ export function ChordTimeline({
     segments.push({ start: i, end: Math.min(totalBars - 1, i + barsPerSegment - 1) });
   }
 
+  // Nguồn sự thật duy nhất cho dòng lời đang sáng (dùng chung cho highlight + làm mờ câu cũ + auto-scroll)
+  const activeLyricIdx = useMemo(() => {
+    if (viewMode !== 'lyrics' || lyricSheetRows.length === 0) return -1;
+    return lyricSheetRows.findIndex((row) =>
+      activeTimeSec !== undefined
+        ? activeTimeSec >= row.line.start - 0.12 && activeTimeSec < row.line.end
+        : activeBarIndex !== undefined && row.barIndices.has(activeBarIndex),
+    );
+  }, [viewMode, lyricSheetRows, activeTimeSec, activeBarIndex]);
+
+  const activeLyricKey = activeLyricIdx >= 0 ? lyricSheetRows[activeLyricIdx].key : undefined;
+  const activeScrollTarget = viewMode === 'lyrics' ? activeLyricKey : activeBarIndex;
+
+  // Tự cuộn mượt kiểu máy nhắc chữ (Spotify Lyrics): luôn đưa câu/ô đang hát lên vùng 20% đầu khung,
+  // kể cả các câu cuối bài nhờ có khoảng đệm cuộn (pb-[45vh]) ở đáy danh sách
+  useEffect(() => {
+    if (!autoScroll || activeScrollTarget === undefined) return;
+    if (Date.now() < userScrollPauseUntilRef.current) return;
+
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    const activeEl = container.querySelector<HTMLElement>('[data-timeline-active="true"]');
+    if (!activeEl) return;
+
+    const isInnerScrollable = container.scrollHeight > container.clientHeight + 8;
+    if (isInnerScrollable) {
+      const cRect = container.getBoundingClientRect();
+      const eRect = activeEl.getBoundingClientRect();
+      const relTop = eRect.top - cRect.top;
+      const visibleHeight = Math.max(
+        180,
+        Math.min(cRect.height, window.innerHeight - Math.max(0, cRect.top) - 20),
+      );
+      const sweetSpotTop = visibleHeight * 0.18;
+
+      // Ở chế độ Lời & Hợp âm: trượt mượt giữ câu đang hát luôn nằm gọn ở vùng đọc (18% trên)
+      // Ở chế độ Lưới ô nhịp: trượt khi hàng đang phát vượt quá 45% khung hoặc khuất trên
+      const shouldScroll =
+        viewMode === 'lyrics'
+          ? Math.abs(relTop - sweetSpotTop) > 24
+          : eRect.bottom - cRect.top > visibleHeight * 0.48 || relTop < 12;
+
+      if (shouldScroll) {
+        const targetTop = Math.max(0, container.scrollTop + relTop - sweetSpotTop);
+        container.scrollTo({ top: targetTop, behavior: 'smooth' });
+      }
+    } else {
+      activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [autoScroll, activeScrollTarget, viewMode]);
+
   return (
     <section className="space-y-4">
       {/* Thanh Tập từng đoạn (Loop) */}
@@ -445,9 +526,9 @@ export function ChordTimeline({
       </div>
 
       {/* Lưới Hợp âm theo phách + Lời bài hát */}
-      <div className="rounded-2xl border border-border-warm bg-card p-6 shadow-xs">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
+      <div className="rounded-2xl border border-border-warm bg-card p-5 shadow-xs">
+        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-extrabold tracking-wide uppercase text-ink">
               Hợp âm theo phách
             </h2>
@@ -475,6 +556,20 @@ export function ChordTimeline({
                 Lời &amp; Hợp âm
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setAutoScroll((v) => !v)}
+              title="Tự động cuộn mượt khi ô nhịp / câu hát tiến gần cuối khung nhìn"
+              className={`cursor-pointer inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                autoScroll
+                  ? 'border-teal-brand/40 bg-teal-soft text-teal-brand'
+                  : 'border-border-warm bg-white text-ink-muted hover:bg-cell'
+              }`}
+            >
+              <ArrowDownToLine className="h-3 w-3" />
+              {autoScroll ? 'Tự cuộn: Bật' : 'Tự cuộn: Tắt'}
+            </button>
 
             {hasLyrics && lyricsSource && (
               <span className="rounded-full bg-teal-soft px-2.5 py-0.5 text-[11px] font-semibold text-teal-brand">
@@ -622,9 +717,21 @@ export function ChordTimeline({
           </div>
         )}
 
+        {/* Khung cuộn độc lập bên cột phải (hoạt động ổn định ở mọi kích thước / tỷ lệ phóng màn hình) */}
+        <div
+          ref={scrollContainerRef}
+          onScroll={() => setHoveredChord(null)}
+          onWheel={() => {
+            userScrollPauseUntilRef.current = Date.now() + 4000;
+          }}
+          onTouchStart={() => {
+            userScrollPauseUntilRef.current = Date.now() + 4000;
+          }}
+          className="max-h-[calc(100vh-300px)] min-h-[380px] overflow-y-auto pr-1.5"
+        >
         {/* Chế độ 1: Lưới ô nhịp kèm lời bài hát đã chia tỷ lệ theo từng ô */}
         {viewMode === 'grid' ? (
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-2.5 pb-[42vh] sm:grid-cols-2 xl:grid-cols-3">
             {bars.map((bar) => {
               const beatSlots = Array.from({ length: beatsPerBar }, (_, i) => i + 1);
               const barLyrics = lyricsByBar.get(bar.barIndex) ?? [];
@@ -633,16 +740,21 @@ export function ChordTimeline({
                 bar.barIndex >= loopRange.startBar &&
                 bar.barIndex <= loopRange.endBar;
               const isPlaying = activeBarIndex === bar.barIndex;
+              const isPast =
+                activeBarIndex !== undefined && bar.barIndex < activeBarIndex && !isInLoop;
 
               return (
                 <div
                   key={bar.barIndex}
+                  data-timeline-active={isPlaying ? 'true' : undefined}
                   className={`flex flex-col justify-between overflow-hidden rounded-xl border border-l-[3px] transition ${
                     isPlaying
                       ? 'border-teal-brand border-l-teal-brand bg-teal-soft shadow-sm ring-2 ring-teal-brand/30'
                       : isInLoop
                         ? 'border-teal-brand/50 border-l-teal-brand bg-teal-soft/45'
-                        : 'border-border-warm border-l-teal-brand bg-cell'
+                        : isPast
+                          ? 'border-border-warm/70 border-l-teal-brand/40 bg-cell opacity-45 hover:opacity-95'
+                          : 'border-border-warm border-l-teal-brand bg-cell'
                   }`}
                 >
                   <div
@@ -661,11 +773,10 @@ export function ChordTimeline({
                         <button
                           key={beatNum}
                           type="button"
-                          title={
-                            chordEvent.colorNote
-                              ? `${chordEvent.baseChord} → ${chordEvent.displayChord}: ${chordEvent.colorNote}`
-                              : chordEvent.displayChord
+                          onMouseEnter={(e) =>
+                            handleChordMouseEnter(chordEvent.displayChord, e.currentTarget)
                           }
+                          onMouseLeave={handleChordMouseLeave}
                           onClick={() => {
                             onSelectChord(chordEvent.displayChord, chordEvent.colorNote);
                             onSeekBar?.(bar.barIndex);
@@ -731,7 +842,7 @@ export function ChordTimeline({
           </div>
         ) : /* Chế độ 2: Lời & Hợp âm kiểu Hợp Âm Chuẩn (hợp âm đặt nổi đúng trên từng cụm chữ) */
         hasLyrics ? (
-          <div className="space-y-2">
+          <div className="space-y-2 pb-[45vh]">
             {canManageLyrics && activeTimeSec !== undefined && onShiftLyrics && (
               <p className="mb-2 text-[11px] text-ink-muted">
                 Mẹo cho bản cover: nếu sau đoạn tỉa/dạo thấy lời bị lệch, bấm nút{' '}
@@ -739,21 +850,22 @@ export function ChordTimeline({
                 để khớp lại phần sau bài hát.
               </p>
             )}
-            {lyricSheetRows.map((row) => {
-              const isRowActive =
-                activeTimeSec !== undefined
-                  ? activeTimeSec >= row.line.start && activeTimeSec < row.line.end
-                  : activeBarIndex !== undefined && row.barIndices.has(activeBarIndex);
+            {lyricSheetRows.map((row, rowIdx) => {
+              const isRowActive = row.key === activeLyricKey;
+              const isRowPast = activeLyricIdx >= 0 && rowIdx < activeLyricIdx;
               return (
                 <div
                   key={row.key}
+                  data-timeline-active={isRowActive ? 'true' : undefined}
                   onClick={() => onSeekBar?.(row.firstBarIndex)}
                   className={`group rounded-xl border px-4 py-3 transition ${
                     onSeekBar ? 'cursor-pointer' : ''
                   } ${
                     isRowActive
                       ? 'border-teal-brand bg-teal-soft/75 shadow-xs ring-1 ring-teal-brand/30'
-                      : 'border-border-warm/80 bg-cell/50 hover:bg-cell'
+                      : isRowPast
+                        ? 'border-border-warm/60 bg-cell/35 opacity-40 hover:opacity-90'
+                        : 'border-border-warm/80 bg-cell/50 hover:bg-cell'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3">
@@ -769,6 +881,10 @@ export function ChordTimeline({
                             {c && (
                               <button
                                 type="button"
+                                onMouseEnter={(e) =>
+                                  handleChordMouseEnter(c.displayChord, e.currentTarget)
+                                }
+                                onMouseLeave={handleChordMouseLeave}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onSelectChord(c.displayChord, c.colorNote);
@@ -860,7 +976,22 @@ export function ChordTimeline({
             )}
           </div>
         )}
+        </div>
       </div>
+
+      {/* Tooltip nổi gọn gàng hiển thị thế bấm tay 6 dây khi di chuột vào hợp âm */}
+      {hoveredChord && (
+        <div
+          className="pointer-events-none fixed z-50"
+          style={{
+            left: hoveredChord.x,
+            top: hoveredChord.y,
+            transform: hoveredChord.placeBelow ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
+          }}
+        >
+          <ChordDiagram voicing={getGuitarVoicing(hoveredChord.symbol)} compact />
+        </div>
+      )}
     </section>
   );
 }

@@ -30,9 +30,9 @@ export function CompactPatternStrip({
         </span>
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-border-warm bg-cell p-2.5">
+      <div className="overflow-x-auto rounded-xl border border-border-warm bg-cell p-2">
         <div
-          className="grid min-w-[540px] divide-x divide-border-warm"
+          className="grid min-w-[410px] divide-x divide-border-warm"
           style={{ gridTemplateColumns: `repeat(${beatsPerBar}, minmax(0, 1fr))` }}
         >
           {Array.from({ length: beatsPerBar }, (_, beatIdx) => {
@@ -42,9 +42,9 @@ export function CompactPatternStrip({
             );
 
             return (
-              <div key={beatIdx} className="px-2 py-0.5">
+              <div key={beatIdx} className="px-1 py-0.5">
                 <div
-                  className="grid items-center gap-1"
+                  className="grid items-center gap-0.5"
                   style={{ gridTemplateColumns: `repeat(${stepsPerBeat}, minmax(0, 1fr))` }}
                 >
                   {beatSteps.map((action, subIdx) => {
@@ -54,9 +54,9 @@ export function CompactPatternStrip({
 
                     if (meta.kind === 'rest') {
                       return (
-                        <div key={globalStepIdx} className="flex h-9 items-center justify-center">
+                        <div key={globalStepIdx} className="flex h-8 items-center justify-center">
                           <span
-                            className={`flex h-7 w-7 items-center justify-center rounded-full border border-dashed border-border-warm bg-white/60 text-xs text-ink-muted transition ${
+                            className={`flex h-6 w-6 items-center justify-center rounded-full border border-dashed border-border-warm bg-white/60 text-[10px] text-ink-muted transition ${
                               isCurrentStep ? 'scale-110 border-teal-brand bg-teal-soft' : ''
                             }`}
                           >
@@ -81,11 +81,11 @@ export function CompactPatternStrip({
                       <div
                         key={globalStepIdx}
                         title={`Phách ${beatIdx + 1}: ${meta.label}`}
-                        className="flex h-9 items-center justify-center"
+                        className="flex h-8 items-center justify-center"
                       >
                         <span
-                          className={`flex h-8 min-w-8 items-center justify-center rounded-full px-1.5 text-xs font-extrabold shadow-xs transition ${bubbleColor} ${
-                            isCurrentStep ? 'scale-115 ring-4 ring-teal-brand/35' : ''
+                          className={`flex h-6.5 min-w-6.5 items-center justify-center rounded-full px-1 text-[11px] font-extrabold shadow-xs transition ${bubbleColor} ${
+                            isCurrentStep ? 'scale-115 ring-3 ring-teal-brand/35' : ''
                           }`}
                         >
                           {meta.symbol}
