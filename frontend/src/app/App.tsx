@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Guitar, Minus, Plus } from 'lucide-react';
 import { MOCK_SONGS } from '@/lib/mockSong';
-import type { ColorLevel } from '@/types/song';
+import type { ColorLevel, RhythmStyle } from '@/types/song';
 import {
   buildColoredBars,
   ChordSummaryPanel,
@@ -9,6 +9,13 @@ import {
   summarizeChords,
   type LoopRange,
 } from '@/features/chord-harmony';
+import {
+  getPatternsForStyle,
+  resolvePatternForBar,
+  RhythmPatternPanel,
+  RHYTHM_STYLE_META,
+  type VariationMode,
+} from '@/features/rhythm-variations';
 
 export function App() {
   const [selectedSongIdx, setSelectedSongIdx] = useState(0);
@@ -21,6 +28,13 @@ export function App() {
   const [loopRange, setLoopRange] = useState<LoopRange | null>(null);
   const [barsPerSegment, setBarsPerSegment] = useState<number>(4);
 
+  // State của feature rhythm-variations
+  const [selectedStyle, setSelectedStyle] = useState<RhythmStyle>(song.suggestedRhythm);
+  const [variationMode, setVariationMode] = useState<VariationMode>('auto');
+  const [fixedPatternId, setFixedPatternId] = useState<string>(
+    getPatternsForStyle(song.suggestedRhythm)[0].id,
+  );
+
   const handleSwitchSong = (idx: number) => {
     const nextSong = MOCK_SONGS[idx];
     setSelectedSongIdx(idx);
@@ -28,6 +42,15 @@ export function App() {
     setSelectedChord('');
     setSelectedColorNote(undefined);
     setLoopRange(null);
+    setSelectedStyle(nextSong.suggestedRhythm);
+    setVariationMode('auto');
+    setFixedPatternId(getPatternsForStyle(nextSong.suggestedRhythm)[0].id);
+  };
+
+  const handleChangeStyle = (nextStyle: RhythmStyle) => {
+    setSelectedStyle(nextStyle);
+    const patterns = getPatternsForStyle(nextStyle);
+    setFixedPatternId(patterns[0].id);
   };
 
   const { playKey, coloredBars } = useMemo(
@@ -46,6 +69,13 @@ export function App() {
     }
     return chordSummary[0]?.symbol ?? playKey;
   }, [chordSummary, selectedChord, playKey]);
+
+  // Mẫu nhịp đang xem trước trên thanh "Cách đánh 1 ô nhịp"
+  const previewEnergy = loopRange ? coloredBars[loopRange.startBar]?.energy ?? 'low' : 'low';
+  const activePattern = useMemo(
+    () => resolvePatternForBar(selectedStyle, previewEnergy, variationMode, fixedPatternId),
+    [selectedStyle, previewEnergy, variationMode, fixedPatternId],
+  );
 
   return (
     <div className="min-h-screen bg-paper text-ink">
@@ -110,7 +140,7 @@ export function App() {
               </div>
             </div>
 
-            {/* Bộ chỉnh Capo nhanh (Tông gốc / Capo đề xuất / - +) */}
+            {/* Bộ chỉnh Capo nhanh */}
             <div className="flex flex-wrap items-center gap-2">
               <div className="inline-flex overflow-hidden rounded-xl border border-border-warm bg-white text-xs font-semibold">
                 <button
@@ -162,7 +192,6 @@ export function App() {
 
         {/* Bố cục 2 cột: Trái = Điệu nên đệm | Phải = Hợp âm trong bài + Hợp âm màu + Sơ đồ 6 dây */}
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          {/* Cột trái: Điệu nên đệm (sẽ nối tương tác trực tiếp ở Bước 3) */}
           <section className="rounded-2xl border border-border-warm bg-card p-6 shadow-xs">
             <h2 className="text-sm font-extrabold tracking-wide uppercase text-ink">
               Điệu nên đệm
@@ -170,21 +199,21 @@ export function App() {
             <div className="mt-4 space-y-3">
               {(song.rhythmPredictions ?? []).map((pred, idx) => {
                 const pct = Math.round(pred.confidence * 100);
-                const isTop = idx === 0;
+                const isSelected = pred.style === selectedStyle;
                 return (
                   <div
                     key={pred.style}
-                    className={`rounded-xl border p-4 ${
-                      isTop
+                    className={`rounded-xl border p-4 transition ${
+                      isSelected
                         ? 'border-teal-brand bg-teal-soft/45'
                         : 'border-border-warm bg-cell/50'
                     }`}
                   >
                     <div className="flex items-center justify-between">
-                      <span className="text-sm font-bold capitalize text-ink">
-                        {idx + 1}. {pred.style.replace('-', ' ')}
+                      <span className="text-sm font-bold text-ink">
+                        {idx + 1}. {RHYTHM_STYLE_META[pred.style].label}
                       </span>
-                      <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-bold text-ink border border-border-warm">
+                      <span className="rounded-full border border-border-warm bg-white px-2.5 py-0.5 text-xs font-bold text-ink">
                         {pct}%
                       </span>
                     </div>
@@ -199,13 +228,25 @@ export function App() {
                         {pred.reason}
                       </p>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => handleChangeStyle(pred.style)}
+                      className={`cursor-pointer mt-3 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                        isSelected
+                          ? 'bg-nav-dark text-white'
+                          : 'border border-border-warm bg-white text-ink hover:border-teal-brand/60'
+                      }`}
+                    >
+                      {isSelected
+                        ? `Đang dùng mẫu ${RHYTHM_STYLE_META[pred.style].label}`
+                        : `Chọn mẫu ${RHYTHM_STYLE_META[pred.style].label}`}
+                    </button>
                   </div>
                 );
               })}
             </div>
           </section>
 
-          {/* Cột phải: Hợp âm trong bài + 4 mức Hợp âm màu + Sơ đồ thế bấm 6 dây SVG */}
           <ChordSummaryPanel
             chords={chordSummary}
             selectedChord={effectiveSelectedChord}
@@ -225,6 +266,18 @@ export function App() {
             }}
           />
         </div>
+
+        {/* Bước 3: Thanh Cách đánh 1 ô nhịp & Biến thể điệu */}
+        <RhythmPatternPanel
+          timeSignature={song.timeSignature}
+          beatsPerBar={song.beatsPerBar}
+          selectedStyle={selectedStyle}
+          variationMode={variationMode}
+          activePattern={activePattern}
+          onChangeStyle={handleChangeStyle}
+          onChangeVariationMode={setVariationMode}
+          onSelectPattern={setFixedPatternId}
+        />
 
         {/* Lưới Hợp âm theo phách + Thanh Tập từng đoạn (Loop) */}
         <ChordTimeline
