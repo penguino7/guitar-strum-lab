@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import difflib
 import html
 import json
 import re
+import unicodedata
 import urllib.parse
 import urllib.request
 from typing import Any, Literal
 
 import yt_dlp
 
-from app.songs.schemas import LyricLineSchema, LyricsSource
+from app.songs.schemas import LyricLineSchema, LyricsSource, LyricWordSchema
 
 LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
 USER_AGENT = "GuitarStrumLab/1.0 (https://github.com/penguino7/guitar-strum-lab)"
@@ -410,8 +412,386 @@ def shift_lyrics(
             continue
         new_start = max(0.0, round(line.start + offset_seconds, 3))
         new_end = max(new_start + 0.3, round(line.end + offset_seconds, 3))
-        shifted.append(LyricLineSchema(start=new_start, end=new_end, text=line.text))
+        new_words = [
+            LyricWordSchema(
+                start=max(0.0, round(w.start + offset_seconds, 3)),
+                end=max(round(w.start + offset_seconds, 3) + 0.05, round(w.end + offset_seconds, 3)),
+                text=w.text,
+            )
+            for w in line.words
+        ]
+        shifted.append(LyricLineSchema(start=new_start, end=new_end, text=line.text, words=new_words))
     return shifted
+
+
+def _strip_vn_accents(text: str) -> str:
+    """Chuyển tiếng Việt về không dấu chữ thường để so khớp bền vững trước lỗi dấu của Whisper."""
+    lowered = text.lower().replace("đ", "d")
+    decomposed = unicodedata.normalize("NFKD", lowered)
+    no_marks = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    no_punct = re.sub(r"[^a-z0-9\s]", " ", no_marks)
+    return re.sub(r"\s+", " ", no_punct).strip()
+
+
+def _phonetic_vn_key(text: str) -> str:
+    """Rút gọn thêm các phụ âm đầu hay bị Whisper nghe nhầm khi hát tiếng Việt (d/gi/r, s/x, tr/ch...)."""
+    base = _strip_vn_accents(text)
+    if not base:
+        return ""
+    out_words: list[str] = []
+    for w in base.split():
+        if w.startswith("ngh"):
+            w = "ng" + w[3:]
+        elif w.startswith("gh"):
+            w = "g" + w[2:]
+        elif w.startswith("gi"):
+            w = "z" + w[2:]
+        elif w.startswith(("d", "r")):
+            w = "z" + w[1:]
+        elif w.startswith("tr"):
+            w = "ch" + w[2:]
+        elif w.startswith("x"):
+            w = "s" + w[1:]
+        elif w.startswith(("k", "q")):
+            w = "c" + w[1:]
+        w = w.replace("y", "i")
+        out_words.append(w)
+    return " ".join(out_words)
+
+
+def _line_similarity(whisper_text: str, clean_text: str) -> float:
+    """Độ tương đồng kết hợp giữa chữ không dấu (55%) và ngữ âm tiếng Việt (45%)."""
+    w_plain = _strip_vn_accents(whisper_text)
+    c_plain = _strip_vn_accents(clean_text)
+    if not w_plain or not c_plain:
+        return 0.0
+    r_plain = difflib.SequenceMatcher(None, w_plain, c_plain).ratio()
+    r_phon = difflib.SequenceMatcher(None, _phonetic_vn_key(whisper_text), _phonetic_vn_key(clean_text)).ratio()
+    return 0.55 * r_plain + 0.45 * r_phon
+
+
+def _best_subphrase_match(whisper_text: str, clean_text: str) -> tuple[float, str]:
+    """
+    Khi 1 câu Whisper chỉ nghe được nửa câu dài của LRCLIB, tìm đúng nửa câu khớp nhất
+    (hoặc trả về cả câu clean nếu độ dài tương đương).
+    """
+    full_score = _line_similarity(whisper_text, clean_text)
+    w_words = whisper_text.strip().split()
+    c_words = clean_text.strip().split()
+    if len(c_words) <= len(w_words) + 3 or len(w_words) < 2:
+        return full_score, clean_text
+
+    # Thử các đoạn con liên tiếp của câu clean có độ dài xấp xỉ câu Whisper
+    best_score = full_score
+    best_text = clean_text
+    min_len = max(2, len(w_words) - 2)
+    max_len = min(len(c_words), len(w_words) + 3)
+    for win in range(min_len, max_len + 1):
+        for start in range(0, len(c_words) - win + 1):
+            sub = " ".join(c_words[start : start + win])
+            sc = _line_similarity(whisper_text, sub)
+            if sc > best_score + 0.06:
+                best_score = sc
+                best_text = sub
+    return best_score, best_text
+
+
+def extract_clean_lines_from_text(raw_text: str) -> list[str]:
+    """Trích danh sách dòng lời sạch từ lời thuần hoặc chuỗi .lrc."""
+    lines: list[str] = []
+    for raw in raw_text.splitlines():
+        cleaned = LRC_TAG_RE.sub("", raw).strip()
+        if re.match(r"^\[[a-z]{2,8}:.*\]$", cleaned, re.IGNORECASE):
+            continue
+        cleaned = _clean_caption_text(cleaned)
+        if cleaned:
+            lines.append(cleaned)
+    return lines
+
+
+def fetch_lrclib_plain_lines(
+    title: str,
+    artist: str | None = None,
+    custom_query: str | None = None,
+) -> list[str]:
+    """
+    Lấy danh sách câu lời chuẩn chính tả từ LRCLIB (chấp nhận cả plainLyrics lẫn syncedLyrics)
+    để ghép chính tả chuẩn lên mốc thời gian thực tế của Whisper.
+    """
+    queries = (
+        [custom_query.strip()]
+        if custom_query and custom_query.strip()
+        else clean_song_queries(title, artist)
+    )
+    if not queries:
+        return []
+
+    best_lines: list[str] = []
+    best_score = -1e9
+
+    for q_idx, query in enumerate(queries):
+        params = urllib.parse.urlencode({"q": query})
+        url = f"{LRCLIB_SEARCH_URL}?{params}"
+        try:
+            raw = _http_get_text(url, timeout=8.0)
+            items = json.loads(raw)
+        except Exception:
+            continue
+
+        if not isinstance(items, list):
+            continue
+
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            source_text = item.get("syncedLyrics") or item.get("plainLyrics")
+            if not isinstance(source_text, str) or not source_text.strip():
+                continue
+
+            extracted = extract_clean_lines_from_text(source_text)
+            if len(extracted) < 4:
+                continue
+
+            score = 100.0 - q_idx * 12.0
+            track_name = str(item.get("trackName") or "").lower()
+            if track_name and track_name in title.lower():
+                score += 25.0
+            if item.get("syncedLyrics"):
+                score += 5.0
+
+            if score > best_score:
+                best_score = score
+                best_lines = extracted
+
+        if best_lines and best_score >= 100.0:
+            break
+
+    return best_lines
+
+
+def _collect_source_words(source_lines: list[LyricLineSchema]) -> list[LyricWordSchema]:
+    """Lấy danh sách từng từ có mốc giờ từ các dòng Whisper (giữ nguyên khoảng nghỉ giữa các dòng)."""
+    out: list[LyricWordSchema] = []
+    for ln in source_lines:
+        if ln.words:
+            out.extend(ln.words)
+            continue
+        tokens = ln.text.strip().split()
+        if not tokens:
+            continue
+        dur = max(0.2, ln.end - ln.start)
+        step = dur / len(tokens)
+        for idx, tok in enumerate(tokens):
+            ws = round(ln.start + idx * step, 3)
+            we = round(max(ws + 0.05, ln.start + (idx + 1) * step), 3)
+            out.append(LyricWordSchema(start=ws, end=we, text=tok))
+    return out
+
+
+def _project_word_timestamps(
+    source_lines: list[LyricLineSchema],
+    clean_text: str,
+) -> list[LyricWordSchema]:
+    """
+    Ánh xạ mốc thời gian từng từ của Whisper sang các từ chuẩn chính tả của LRCLIB
+    bằng so khớp ngữ âm tuần tự (giữ nguyên khoảng nghỉ giữa câu và độ ngân của từ cuối!).
+    """
+    clean_tokens = clean_text.strip().split()
+    if not clean_tokens:
+        return []
+
+    src_words = _collect_source_words(source_lines)
+    if not src_words:
+        return []
+
+    if len(src_words) == len(clean_tokens):
+        return [
+            LyricWordSchema(start=sw.start, end=sw.end, text=ct)
+            for sw, ct in zip(src_words, clean_tokens)
+        ]
+
+    src_keys = [_phonetic_vn_key(w.text) for w in src_words]
+    clean_keys = [_phonetic_vn_key(t) for t in clean_tokens]
+    matcher = difflib.SequenceMatcher(None, src_keys, clean_keys)
+
+    projected: list[LyricWordSchema] = []
+    m = len(src_words)
+
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if j1 == j2:
+            continue
+        seg_tokens = clean_tokens[j1:j2]
+        if tag == "equal" and (i2 - i1) == (j2 - j1):
+            for k, tok in enumerate(seg_tokens):
+                sw = src_words[i1 + k]
+                projected.append(LyricWordSchema(start=sw.start, end=sw.end, text=tok))
+        else:
+            # Xác định khoảng thời gian [span_s, span_e] tương ứng của đoạn từ Whisper bị thay thế/chèn
+            if i1 < i2:
+                span_s = src_words[i1].start
+                span_e = src_words[i2 - 1].end
+            elif i1 > 0 and i1 < m:
+                span_s = src_words[i1 - 1].end
+                span_e = src_words[i1].start
+            elif i1 == 0:
+                span_s = src_words[0].start
+                span_e = src_words[0].end
+            else:
+                span_s = src_words[-1].start
+                span_e = src_words[-1].end
+
+            if span_e <= span_s:
+                span_e = span_s + 0.25 * len(seg_tokens)
+            step = (span_e - span_s) / len(seg_tokens)
+            for k, tok in enumerate(seg_tokens):
+                ws = round(span_s + k * step, 3)
+                we = round(max(ws + 0.05, span_s + (k + 1) * step), 3)
+                projected.append(LyricWordSchema(start=ws, end=we, text=tok))
+
+    return projected
+
+
+def align_whisper_with_clean_lyrics(
+    timed_lines: list[LyricLineSchema],
+    clean_lines: list[str],
+    min_similarity: float = 0.52,
+) -> tuple[list[LyricLineSchema], int]:
+    """
+    Ghép lai: giữ nguyên mốc thời gian thực tế [start, end] từ Whisper AI,
+    nhưng thay phần chữ bị nghe nhầm dấu bằng câu lời chuẩn chính tả (từ LRCLIB / người dùng dán).
+    Hỗ trợ gộp 2–3 dòng Whisper bị tách lẻ khớp vào 1 câu lời chuẩn duy nhất.
+    Trả về: (danh sách LyricLineSchema đã làm sạch, số câu đã khớp được).
+    """
+    if not timed_lines or not clean_lines:
+        return timed_lines, 0
+
+    def find_best_clean(
+        text: str,
+        last_idx: int | None,
+        allow_subphrase: bool = True,
+    ) -> tuple[float, int, str]:
+        best_sc = 0.0
+        best_idx = -1
+        best_txt = text
+
+        for idx, c_line in enumerate(clean_lines):
+            if allow_subphrase:
+                raw_sc, matched_txt = _best_subphrase_match(text, c_line)
+            else:
+                raw_sc, matched_txt = _line_similarity(text, c_line), c_line
+
+            # Ưu tiên nhẹ thứ tự câu kế tiếp để giữ đúng mạch bài hát (vẫn cho phép nhảy về điệp khúc)
+            seq_bonus = 0.0
+            if last_idx is not None:
+                if idx == last_idx + 1:
+                    seq_bonus = 0.07
+                elif idx == last_idx + 2:
+                    seq_bonus = 0.03
+
+            total_sc = raw_sc + seq_bonus
+            if total_sc > best_sc:
+                best_sc = total_sc
+                best_idx = idx
+                best_txt = matched_txt
+
+        # Trả về raw similarity thực tế (không cộng bonus ảo vượt ngưỡng)
+        actual_sc = _line_similarity(text, best_txt) if best_idx >= 0 else 0.0
+        return actual_sc, best_idx, best_txt
+
+    aligned: list[LyricLineSchema] = []
+    matched_count = 0
+    last_clean_idx: int | None = None
+    i = 0
+    n = len(timed_lines)
+
+    while i < n:
+        cur = timed_lines[i]
+        sc1_full, idx1_full, txt1_full = find_best_clean(
+            cur.text, last_clean_idx, allow_subphrase=False
+        )
+        sc1, idx1, txt1 = find_best_clean(cur.text, last_clean_idx, allow_subphrase=True)
+
+        # Thử gộp 2 câu Whisper liên tiếp nếu chúng bị tách giữa 1 câu hát chuẩn
+        # (so sánh công bằng với sc1_full thay vì điểm subphrase)
+        merged2_win = False
+        sc2, idx2, txt2 = 0.0, -1, ""
+        if i + 1 < n and (timed_lines[i + 1].start - cur.end) <= 1.6:
+            pair_text = f"{cur.text} {timed_lines[i + 1].text}"
+            sc2, idx2, txt2 = find_best_clean(pair_text, last_clean_idx, allow_subphrase=False)
+            is_short_orphan = len(timed_lines[i + 1].text.split()) <= 2
+            if sc2 >= min_similarity and (
+                sc2 > sc1_full + 0.08 or (is_short_orphan and sc2 >= sc1_full - 0.02)
+            ):
+                merged2_win = True
+
+        # Thử gộp 3 câu Whisper liên tiếp nếu là câu dài bị cắt thành 3 mảnh ngắn
+        merged3_win = False
+        sc3, idx3, txt3 = 0.0, -1, ""
+        if (
+            i + 2 < n
+            and (timed_lines[i + 1].start - cur.end) <= 1.5
+            and (timed_lines[i + 2].start - timed_lines[i + 1].end) <= 1.5
+        ):
+            triple_text = f"{cur.text} {timed_lines[i + 1].text} {timed_lines[i + 2].text}"
+            sc3, idx3, txt3 = find_best_clean(triple_text, last_clean_idx, allow_subphrase=False)
+            if sc3 >= min_similarity + 0.04 and sc3 > max(sc1_full, sc2) + 0.08:
+                merged3_win = True
+
+        if merged3_win:
+            src_slice = [cur, timed_lines[i + 1], timed_lines[i + 2]]
+            aligned.append(
+                LyricLineSchema(
+                    start=cur.start,
+                    end=timed_lines[i + 2].end,
+                    text=txt3,
+                    words=_project_word_timestamps(src_slice, txt3),
+                )
+            )
+            last_clean_idx = idx3
+            matched_count += 1
+            i += 3
+        elif merged2_win:
+            src_slice = [cur, timed_lines[i + 1]]
+            aligned.append(
+                LyricLineSchema(
+                    start=cur.start,
+                    end=timed_lines[i + 1].end,
+                    text=txt2,
+                    words=_project_word_timestamps(src_slice, txt2),
+                )
+            )
+            last_clean_idx = idx2
+            matched_count += 1
+            i += 2
+        elif sc1_full >= min_similarity and sc1_full >= sc1 - 0.04 and idx1_full >= 0:
+            aligned.append(
+                LyricLineSchema(
+                    start=cur.start,
+                    end=cur.end,
+                    text=txt1_full,
+                    words=_project_word_timestamps([cur], txt1_full),
+                )
+            )
+            last_clean_idx = idx1_full
+            matched_count += 1
+            i += 1
+        elif sc1 >= min_similarity and idx1 >= 0:
+            aligned.append(
+                LyricLineSchema(
+                    start=cur.start,
+                    end=cur.end,
+                    text=txt1,
+                    words=_project_word_timestamps([cur], txt1),
+                )
+            )
+            last_clean_idx = idx1
+            matched_count += 1
+            i += 1
+        else:
+            aligned.append(cur)
+            i += 1
+
+    return aligned, matched_count
 
 
 def fetch_lyrics_for_song(

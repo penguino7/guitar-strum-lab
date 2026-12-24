@@ -4,7 +4,13 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 
-from app.analysis.lyrics import fetch_lyrics_for_song, parse_lrc, shift_lyrics
+from app.analysis.lyrics import (
+    align_whisper_with_clean_lyrics,
+    extract_clean_lines_from_text,
+    fetch_lyrics_for_song,
+    parse_lrc,
+    shift_lyrics,
+)
 from app.songs.schemas import (
     FetchLyricsRequest,
     SongAnalysisSchema,
@@ -69,13 +75,27 @@ def update_song_lyrics(video_id: str, payload: UpdateLyricsRequest) -> SongAnaly
     duration = song.bars[-1].end if song.bars else None
     if payload.raw_lrc is not None:
         parsed = parse_lrc(payload.raw_lrc, duration=duration)
-        if not parsed:
+        if parsed:
+            next_lyrics = shift_lyrics(parsed, payload.offset_seconds, from_index=payload.from_index)
+            next_source = "custom"
+        elif song.lyrics:
+            # Người dùng dán lời thuần (không cần mốc [mm:ss]) -> tự ghép lên mốc thời gian hiện tại (vd Whisper)
+            plain_lines = extract_clean_lines_from_text(payload.raw_lrc)
+            if not plain_lines:
+                raise HTTPException(status_code=400, detail="Nội dung lời bài hát đang trống.")
+            aligned, matched_n = align_whisper_with_clean_lyrics(song.lyrics, plain_lines)
+            if matched_n == 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Lời thuần bạn dán không khớp với lời đang có. Hãy kiểm tra đúng tên bài hoặc dán định dạng .lrc.",
+                )
+            next_lyrics = shift_lyrics(aligned, payload.offset_seconds, from_index=payload.from_index)
+            next_source = song.lyrics_source or "custom"
+        else:
             raise HTTPException(
                 status_code=400,
-                detail="Không đọc được dòng thời gian nào. Hãy dán lời theo định dạng .lrc (vd: [00:15.20] Câu hát...).",
+                detail="Bài hát chưa có mốc thời gian từ Whisper. Hãy chạy AI GPU trước hoặc dán lời định dạng .lrc (vd: [00:15.20] Câu hát...).",
             )
-        next_lyrics = shift_lyrics(parsed, payload.offset_seconds, from_index=payload.from_index)
-        next_source = "custom"
     else:
         next_lyrics = shift_lyrics(song.lyrics, payload.offset_seconds, from_index=payload.from_index)
         next_source = song.lyrics_source

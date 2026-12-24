@@ -3,13 +3,21 @@ from __future__ import annotations
 import numpy as np
 
 from app.analysis.lyrics import (
+    align_whisper_with_clean_lyrics,
     clean_song_queries,
     parse_json3,
     parse_lrc,
     parse_vtt,
     shift_lyrics,
 )
-from app.mir.beat_tracker import BeatTrackingResult, realign_bars_to_chords, track_beats_and_bars
+from app.songs.schemas import LyricLineSchema
+from app.analysis.transcriber import _detect_vocal_regions, _split_words_into_lines
+from app.mir.beat_tracker import (
+    BeatTrackingResult,
+    halve_double_time_if_needed,
+    realign_bars_to_chords,
+    track_beats_and_bars,
+)
 
 
 def test_parse_lrc_timestamps_and_multi_tags():
@@ -123,6 +131,99 @@ def test_realign_bars_to_chords_recovers_after_two_beat_fill():
     assert 26 in starts
     assert 30 in starts
     assert 34 in starts
+
+
+def test_halve_double_time_fixes_acoustic_ballad_124_bpm_with_long_chords():
+    # Ballad thực tế 62 BPM bị bắt nhầm thành 124 BPM: mỗi hợp âm kéo dài 8 phách (2 ô giả)
+    chord_ids = [0] * 8 + [7] * 8 + [21] * 8 + [5] * 8
+    n = len(chord_ids)
+    beat_times = [round(i * (60.0 / 124.0), 3) for i in range(n)]
+    beat_res = BeatTrackingResult(
+        bpm=124.0,
+        time_signature="4/4",
+        beats_per_bar=4,
+        beat_times=beat_times,
+        beat_frames=np.arange(n),
+        bars=[],
+        onset_density=0.8,
+        syncopation_score=0.2,
+        beat_strengths=[1.0 if i % 2 == 0 else 0.4 for i in range(n)],
+        beat_rms=[0.2] * n,
+        duration=n * (60.0 / 124.0),
+    )
+
+    fixed_res, fixed_chords = halve_double_time_if_needed(beat_res, chord_ids)
+    assert fixed_res.bpm == 62.0
+    assert len(fixed_chords) == 16
+    assert len(fixed_res.bars) == 4
+
+
+def test_whisper_word_splitter_breaks_on_guitar_pauses():
+    words = [
+        (10.0, 10.3, "Nhìn"),
+        (10.3, 10.7, "quanh"),
+        (10.7, 11.2, "lần"),
+        (11.2, 11.8, "cuối"),
+        # Nghỉ tỉa đàn 2 giây
+        (13.8, 14.2, "Rừng"),
+        (14.2, 14.6, "thay"),
+        (14.6, 15.1, "lá"),
+    ]
+    lines = _split_words_into_lines(words)
+    assert len(lines) == 2
+    assert lines[0].text == "Nhìn quanh lần cuối"
+    assert lines[0].start == 10.0 and lines[0].end == 11.8
+    assert lines[1].text == "Rừng thay lá"
+    assert lines[1].start == 13.8 and lines[1].end == 15.1
+
+
+def test_detect_vocal_regions_skips_silent_intro_and_guitar_solo():
+    sr = 16000
+    y = np.zeros(sr * 20, dtype=np.float32)
+    # 0..4s: intro im lặng; 4..8s: hát đoạn 1; 8..13s: gian tấu guitar; 13..18s: hát đoạn 2
+    t1 = np.linspace(0, 4.0, sr * 4, endpoint=False)
+    t2 = np.linspace(0, 5.0, sr * 5, endpoint=False)
+    y[sr * 4 : sr * 8] = 0.25 * np.sin(2 * np.pi * 330.0 * t1)
+    y[sr * 13 : sr * 18] = 0.30 * np.sin(2 * np.pi * 440.0 * t2)
+
+    regions = _detect_vocal_regions(y, sr=sr)
+    assert len(regions) == 2
+    assert 3.4 <= regions[0][0] <= 4.1 and 7.9 <= regions[0][1] <= 8.6
+    assert 12.4 <= regions[1][0] <= 13.1 and 17.9 <= regions[1][1] <= 18.6
+
+
+def test_align_whisper_with_clean_lyrics_fixes_vietnamese_typos_and_merges_split_lines():
+    whisper_lines = [
+        LyricLineSchema(start=33.8, end=36.5, text="Mùa xuân vừa đến,"),
+        LyricLineSchema(start=37.4, end=40.4, text="hóa về trên những bàn tay"),
+        LyricLineSchema(start=56.1, end=59.4, text="Những nhóm nhàn chớm quên,"),
+        LyricLineSchema(start=109.0, end=113.8, text="Như chưa từng có những phút liều xa"),
+        LyricLineSchema(start=117.6, end=123.0, text="Những con đường anh đi xôi cũng đưa anh về bên"),
+        LyricLineSchema(start=123.0, end=123.7, text="em"),
+        LyricLineSchema(start=124.3, end=129.2, text="Như anh được gióng dây phút đầu tiên"),
+    ]
+    clean_lines = [
+        "Mùa xuân vừa đến hoa về trên những bàn tay",
+        "Những nhọc nhằn chớm quen",
+        "Như chưa từng có những phút lìa xa",
+        "Những con đường anh đi rồi cũng đưa anh về bên em",
+        "Như anh được sống giây phút đầu tiên",
+    ]
+
+    aligned, matched = align_whisper_with_clean_lyrics(whisper_lines, clean_lines)
+    assert matched == 5
+    assert len(aligned) == 5
+    assert aligned[0].start == 33.8 and aligned[0].end == 40.4
+    assert aligned[0].text == "Mùa xuân vừa đến hoa về trên những bàn tay"
+    # Kiểm tra bảo toàn mốc từng từ (từ "hoa" phải nằm ở nửa sau >= 37.0s, giữ nguyên khoảng nghỉ thở 36.5 -> 37.4s)
+    assert len(aligned[0].words) == 10
+    assert aligned[0].words[4].text == "hoa"
+    assert aligned[0].words[4].start >= 37.0
+    assert aligned[1].text == "Những nhọc nhằn chớm quen"
+    assert aligned[2].text == "Như chưa từng có những phút lìa xa"
+    assert aligned[3].start == 117.6 and aligned[3].end == 123.7
+    assert aligned[3].text == "Những con đường anh đi rồi cũng đưa anh về bên em"
+    assert aligned[4].text == "Như anh được sống giây phút đầu tiên"
 
 
 def test_section_labels_are_smoothed_in_four_bar_phrases():

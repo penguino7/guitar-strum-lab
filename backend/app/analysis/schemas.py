@@ -17,6 +17,23 @@ class AnalyzeYoutubeRequest(CamelModel):
         description="Link YouTube hoặc tên bài hát cần tìm và phân tích",
     )
     force_reanalyze: bool = Field(default=False, description="Bỏ qua cache và phân tích lại")
+    use_ai_gpu: bool = Field(
+        default=False,
+        description="Chạy tách giọng Demucs + nghe lời faster-whisper trên GPU",
+    )
+
+
+class AiEnhanceRequest(CamelModel):
+    run_demucs: bool = Field(default=True, description="Tách giọng & nhạc nền bằng Demucs GPU")
+    run_whisper: bool = Field(default=True, description="Nghe lời khớp từng chữ bằng faster-whisper GPU")
+    force_separate: bool = Field(default=False, description="Bắt buộc tách lại file vocals/no_vocals")
+
+
+class AiCapabilitiesSchema(CamelModel):
+    cuda_available: bool
+    device_name: str
+    demucs_available: bool
+    whisper_available: bool
 
 
 class JobStatusSchema(CamelModel):

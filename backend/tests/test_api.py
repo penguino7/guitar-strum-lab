@@ -81,3 +81,66 @@ def test_end_to_end_upload_analysis_and_cache(tmp_path: Path) -> None:
     listed = cache.list_songs(query="ballad")
     assert len(listed) == 1
     assert listed[0].video_id == job.video_id
+
+
+def test_ai_enhance_job_updates_audio_urls_and_whisper_lyrics(tmp_path: Path, monkeypatch) -> None:
+    from app.mir.separator import SeparationResult
+    from app.songs.schemas import LyricLineSchema
+
+    cache = SongCacheService(cache_dir=tmp_path)
+    jobs = AnalysisJobService(cache_service=cache)
+    bg1 = BackgroundTasks()
+
+    wav_bytes = _synth_chord_wav_bytes()
+    job1 = jobs.start_upload_job(wav_bytes, "cover_song.wav", bg1)
+    for task in bg1.tasks:
+        task.func(*task.args, **task.kwargs)
+    assert job1.video_id is not None
+
+    song_dir = cache.get_song_dir(job1.video_id)
+    original = next(song_dir.glob("original.*"), None) or next(song_dir.glob("source.*"))
+
+    def fake_separate(audio_path, output_dir, **kwargs):
+        vocals = output_dir / "vocals.mp3"
+        accomp = output_dir / "no_vocals.mp3"
+        vocals.write_bytes(original.read_bytes())
+        accomp.write_bytes(original.read_bytes())
+        return SeparationResult(
+            vocals_path=vocals,
+            accompaniment_path=accomp,
+            device_used="Mock GPU",
+            model_name="htdemucs",
+        )
+
+    monkeypatch.setattr("app.analysis.service.separate_vocals_and_accompaniment", fake_separate)
+    monkeypatch.setattr(
+        "app.analysis.service.transcribe_vocals_to_lyrics",
+        lambda path, **kwargs: (
+            [LyricLineSchema(start=0.5, end=3.2, text="Câu hát kiểm thử")],
+            "Mock GPU",
+        ),
+    )
+
+    bg2 = BackgroundTasks()
+    job2 = jobs.start_ai_enhance_job(
+        job1.video_id,
+        run_demucs=True,
+        run_whisper=True,
+        force_separate=False,
+        background_tasks=bg2,
+    )
+    for task in bg2.tasks:
+        task.func(*task.args, **task.kwargs)
+
+    done2 = jobs.get_job(job2.job_id)
+    assert done2 is not None
+    assert done2.status == "done"
+
+    enhanced = cache.get_song(job1.video_id)
+    assert enhanced is not None
+    assert enhanced.audio_urls is not None
+    assert enhanced.audio_urls.vocals == f"/media/{job1.video_id}/vocals.mp3"
+    assert enhanced.audio_urls.accompaniment == f"/media/{job1.video_id}/no_vocals.mp3"
+    assert enhanced.lyrics_source == "whisper"
+    assert len(enhanced.lyrics) == 1
+    assert enhanced.lyrics[0].text == "Câu hát kiểm thử"

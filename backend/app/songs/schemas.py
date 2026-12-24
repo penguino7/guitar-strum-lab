@@ -22,7 +22,7 @@ class CamelModel(BaseModel):
 TimeSignature = Literal["4/4", "3/4", "6/8"]
 EnergyLevel = Literal["low", "medium", "high"]
 SectionType = Literal["intro", "verse", "pre-chorus", "chorus", "bridge", "outro"]
-LyricsSource = Literal["youtube", "lrclib", "custom"]
+LyricsSource = Literal["youtube", "lrclib", "whisper", "custom"]
 RhythmStyle = Literal[
     "ballad",
     "funk",
@@ -35,10 +35,20 @@ RhythmStyle = Literal[
 ]
 
 
+class LyricWordSchema(CamelModel):
+    start: float = Field(..., ge=0.0, description="Thời điểm bắt đầu từ (giây)")
+    end: float = Field(..., ge=0.0, description="Thời điểm kết thúc từ (giây)")
+    text: str = Field(..., description="Từ đơn")
+
+
 class LyricLineSchema(CamelModel):
     start: float = Field(..., ge=0.0, description="Thời điểm bắt đầu câu hát (giây)")
     end: float = Field(..., ge=0.0, description="Thời điểm kết thúc câu hát (giây)")
     text: str = Field(..., description="Nội dung câu hát")
+    words: list[LyricWordSchema] = Field(
+        default_factory=list,
+        description="Mốc thời gian chính xác tới từng từ (từ Whisper) để đặt hợp âm rơi đúng chữ",
+    )
 
 
 class ChordEventSchema(CamelModel):

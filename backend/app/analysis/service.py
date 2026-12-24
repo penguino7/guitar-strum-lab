@@ -13,10 +13,16 @@ from app.analysis.downloader import (
     extract_youtube_id,
     save_uploaded_audio,
 )
-from app.analysis.lyrics import fetch_lyrics_for_song
+from app.analysis.lyrics import (
+    align_whisper_with_clean_lyrics,
+    fetch_lrclib_plain_lines,
+    fetch_lyrics_for_song,
+)
 from app.analysis.schemas import JobStatusSchema
+from app.analysis.transcriber import transcribe_vocals_to_lyrics
 from app.mir.pipeline import analyze_audio_file
-from app.songs.schemas import AudioUrlsSchema
+from app.mir.separator import separate_vocals_and_accompaniment
+from app.songs.schemas import AudioUrlsSchema, SongAnalysisSchema
 from app.songs.service import SongCacheService, song_cache_service
 
 
@@ -68,12 +74,20 @@ class AnalysisJobService:
         query: str,
         force_reanalyze: bool,
         background_tasks: BackgroundTasks,
+        use_ai_gpu: bool = False,
     ) -> JobStatusSchema:
         job_id = uuid.uuid4().hex[:12]
 
         # Kiểm tra nhanh bộ nhớ đệm nếu dán thẳng link YouTube đã phân tích trước đó
         known_id = extract_youtube_id(query)
-        if known_id and not force_reanalyze and self.cache.get_song(known_id) is not None:
+        existing = self.cache.get_song(known_id) if known_id else None
+        has_ai_done = bool(
+            existing
+            and existing.audio_urls
+            and existing.audio_urls.vocals
+            and existing.lyrics_source == "whisper"
+        )
+        if existing is not None and not force_reanalyze and (not use_ai_gpu or has_ai_done):
             done_job = JobStatusSchema(
                 job_id=job_id,
                 status="done",
@@ -92,37 +106,111 @@ class AnalysisJobService:
             video_id=known_id,
         )
         self._set_job(job)
-        background_tasks.add_task(self._run_youtube_worker, job_id, query, force_reanalyze)
+        background_tasks.add_task(
+            self._run_youtube_worker, job_id, query, force_reanalyze, use_ai_gpu
+        )
         return job
 
-    def _run_youtube_worker(self, job_id: str, query: str, force_reanalyze: bool) -> None:
-        try:
-            self._update_job(job_id, status="running", progress=10, message="Đang tìm & tải audio từ YouTube...")
-            dl = download_youtube_audio(query, cache_root=self.cache.cache_dir)
-            self._update_job(job_id, video_id=dl.video_id)
+    def _analyze_with_optional_gpu(
+        self,
+        job_id: str,
+        *,
+        audio_path,
+        video_id: str,
+        title: str,
+        artist: str | None,
+        use_ai_gpu: bool,
+        run_demucs: bool = True,
+        run_whisper: bool = True,
+        force_separate: bool = False,
+    ) -> SongAnalysisSchema:
+        audio_urls = AudioUrlsSchema(original=f"/media/{video_id}/{audio_path.name}")
+        mir_target = audio_path
+        vocals_path = None
 
-            if not force_reanalyze and self.cache.get_song(dl.video_id) is not None:
-                self._update_job(
-                    job_id,
-                    status="done",
-                    progress=100,
-                    message="Bài hát đã có trong thư viện!",
-                    video_id=dl.video_id,
-                )
-                return
-
-            analysis = analyze_audio_file(
-                audio_path=dl.audio_path,
-                video_id=dl.video_id,
-                title=dl.title,
-                artist=dl.artist,
-                audio_urls=AudioUrlsSchema(
-                    original=f"/media/{dl.video_id}/{dl.audio_path.name}",
-                ),
+        if use_ai_gpu and run_demucs:
+            sep = separate_vocals_and_accompaniment(
+                audio_path=audio_path,
+                output_dir=audio_path.parent,
+                force=force_separate,
                 on_progress=lambda pct, msg: self._update_job(
-                    job_id, status="running", progress=min(94, pct), message=msg
+                    job_id, status="running", progress=min(48, pct), message=msg
                 ),
             )
+            vocals_path = sep.vocals_path
+            mir_target = sep.accompaniment_path
+            audio_urls = AudioUrlsSchema(
+                original=f"/media/{video_id}/{audio_path.name}",
+                vocals=f"/media/{video_id}/{sep.vocals_path.name}",
+                accompaniment=f"/media/{video_id}/{sep.accompaniment_path.name}",
+            )
+
+        def map_mir_progress(pct: int, msg: str) -> None:
+            scaled = 50 + int(pct * 0.30) if use_ai_gpu else min(94, pct)
+            self._update_job(job_id, status="running", progress=scaled, message=msg)
+
+        analysis = analyze_audio_file(
+            audio_path=mir_target,
+            video_id=video_id,
+            title=title,
+            artist=artist,
+            audio_urls=audio_urls,
+            on_progress=map_mir_progress,
+        )
+
+        # Lấy lời bài hát: ưu tiên faster-whisper nghe trực tiếp giọng hát đã tách khi bật AI GPU
+        if use_ai_gpu and run_whisper:
+            whisper_target = vocals_path or audio_path
+            self._update_job(
+                job_id,
+                status="running",
+                progress=84,
+                message="Đang nghe giọng hát bằng AI Whisper trên GPU để khớp lời từng chữ...",
+            )
+            try:
+                whisper_lines, dev_label = transcribe_vocals_to_lyrics(
+                    whisper_target,
+                    title=title,
+                )
+                if whisper_lines:
+                    final_lines = whisper_lines
+                    aligned_note = ""
+                    try:
+                        self._update_job(
+                            job_id,
+                            status="running",
+                            progress=92,
+                            message="Đang đối chiếu lời chuẩn chính tả (LRCLIB) lên mốc giờ Whisper...",
+                        )
+                        clean_ref = fetch_lrclib_plain_lines(title=title, artist=artist)
+                        if clean_ref:
+                            merged_lines, matched_n = align_whisper_with_clean_lyrics(
+                                whisper_lines, clean_ref
+                            )
+                            if matched_n > 0:
+                                final_lines = merged_lines
+                                aligned_note = f" + chuẩn hóa {matched_n} câu từ LRCLIB"
+                    except Exception:
+                        pass
+
+                    analysis = analysis.model_copy(
+                        update={"lyrics": final_lines, "lyrics_source": "whisper"}
+                    )
+                    self._update_job(
+                        job_id,
+                        status="running",
+                        progress=96,
+                        message=f"Đã khớp {len(final_lines)} câu lời bằng Whisper ({dev_label}){aligned_note}!",
+                    )
+            except Exception as exc:
+                self._update_job(
+                    job_id,
+                    status="running",
+                    progress=92,
+                    message=f"Whisper lỗi nhẹ ({exc}), chuyển sang tìm YouTube/LRCLIB...",
+                )
+
+        if not analysis.lyrics:
             self._update_job(
                 job_id,
                 status="running",
@@ -132,9 +220,9 @@ class AnalysisJobService:
             try:
                 duration = analysis.bars[-1].end if analysis.bars else None
                 lyrics, lyrics_source = fetch_lyrics_for_song(
-                    video_id=dl.video_id,
-                    title=dl.title,
-                    artist=dl.artist,
+                    video_id=video_id,
+                    title=title,
+                    artist=artist,
                     duration=duration,
                 )
                 if lyrics:
@@ -144,6 +232,41 @@ class AnalysisJobService:
             except Exception:
                 pass
 
+        return analysis
+
+    def _run_youtube_worker(
+        self, job_id: str, query: str, force_reanalyze: bool, use_ai_gpu: bool = False
+    ) -> None:
+        try:
+            self._update_job(job_id, status="running", progress=10, message="Đang tìm & tải audio từ YouTube...")
+            dl = download_youtube_audio(query, cache_root=self.cache.cache_dir)
+            self._update_job(job_id, video_id=dl.video_id)
+
+            existing = self.cache.get_song(dl.video_id)
+            has_ai_done = bool(
+                existing
+                and existing.audio_urls
+                and existing.audio_urls.vocals
+                and existing.lyrics_source == "whisper"
+            )
+            if existing is not None and not force_reanalyze and (not use_ai_gpu or has_ai_done):
+                self._update_job(
+                    job_id,
+                    status="done",
+                    progress=100,
+                    message="Bài hát đã có trong thư viện!",
+                    video_id=dl.video_id,
+                )
+                return
+
+            analysis = self._analyze_with_optional_gpu(
+                job_id,
+                audio_path=dl.audio_path,
+                video_id=dl.video_id,
+                title=dl.title,
+                artist=dl.artist,
+                use_ai_gpu=use_ai_gpu,
+            )
             self.cache.save_song(analysis)
             self._update_job(
                 job_id,
@@ -167,11 +290,13 @@ class AnalysisJobService:
         file_bytes: bytes,
         filename: str,
         background_tasks: BackgroundTasks,
+        use_ai_gpu: bool = False,
     ) -> JobStatusSchema:
         dl = save_uploaded_audio(file_bytes, filename, cache_root=self.cache.cache_dir)
         job_id = uuid.uuid4().hex[:12]
 
-        if self.cache.get_song(dl.video_id) is not None:
+        existing = self.cache.get_song(dl.video_id)
+        if existing is not None and not use_ai_gpu:
             done_job = JobStatusSchema(
                 job_id=job_id,
                 status="done",
@@ -190,44 +315,19 @@ class AnalysisJobService:
             video_id=dl.video_id,
         )
         self._set_job(job)
-        background_tasks.add_task(self._run_local_worker, job_id, dl)
+        background_tasks.add_task(self._run_local_worker, job_id, dl, use_ai_gpu)
         return job
 
-    def _run_local_worker(self, job_id: str, dl) -> None:
+    def _run_local_worker(self, job_id: str, dl, use_ai_gpu: bool = False) -> None:
         try:
-            analysis = analyze_audio_file(
+            analysis = self._analyze_with_optional_gpu(
+                job_id,
                 audio_path=dl.audio_path,
                 video_id=dl.video_id,
                 title=dl.title,
                 artist=dl.artist,
-                audio_urls=AudioUrlsSchema(
-                    original=f"/media/{dl.video_id}/{dl.audio_path.name}",
-                ),
-                on_progress=lambda pct, msg: self._update_job(
-                    job_id, status="running", progress=min(94, pct), message=msg
-                ),
+                use_ai_gpu=use_ai_gpu,
             )
-            self._update_job(
-                job_id,
-                status="running",
-                progress=96,
-                message="Đang tìm lời bài hát đồng bộ (YouTube / LRCLIB)...",
-            )
-            try:
-                duration = analysis.bars[-1].end if analysis.bars else None
-                lyrics, lyrics_source = fetch_lyrics_for_song(
-                    video_id=dl.video_id,
-                    title=dl.title,
-                    artist=dl.artist,
-                    duration=duration,
-                )
-                if lyrics:
-                    analysis = analysis.model_copy(
-                        update={"lyrics": lyrics, "lyrics_source": lyrics_source}
-                    )
-            except Exception:
-                pass
-
             self.cache.save_song(analysis)
             self._update_job(
                 job_id,
@@ -237,12 +337,100 @@ class AnalysisJobService:
                 video_id=dl.video_id,
             )
         except Exception as exc:
+            clean_err = ANSI_RE.sub("", str(exc)).strip()
             self._update_job(
                 job_id,
                 status="error",
                 progress=0,
                 message="Không thể phân tích file âm thanh này.",
-                error=str(exc),
+                error=clean_err,
+            )
+
+    def start_ai_enhance_job(
+        self,
+        video_id: str,
+        *,
+        run_demucs: bool,
+        run_whisper: bool,
+        force_separate: bool,
+        background_tasks: BackgroundTasks,
+    ) -> JobStatusSchema:
+        """Nâng cấp 1 bài đã có sẵn trong cache bằng Demucs GPU + MIR sạch + faster-whisper GPU."""
+        song = self.cache.get_song(video_id)
+        if song is None:
+            raise ValueError("Không tìm thấy bài hát trong thư viện.")
+
+        song_dir = self.cache.get_song_dir(video_id)
+        original_path = song_dir / "original.mp3"
+        if not original_path.is_file():
+            # Fallback cho file upload chưa convert sang mp3
+            candidates = [p for p in song_dir.glob("source.*") if p.is_file()]
+            if not candidates:
+                raise ValueError("Không tìm thấy file âm thanh gốc của bài hát để tách giọng.")
+            original_path = candidates[0]
+
+        job_id = uuid.uuid4().hex[:12]
+        job = JobStatusSchema(
+            job_id=job_id,
+            status="queued",
+            progress=5,
+            message="Chuẩn bị chạy tách giọng Demucs & nhận lời Whisper trên GPU...",
+            video_id=video_id,
+        )
+        self._set_job(job)
+        background_tasks.add_task(
+            self._run_ai_enhance_worker,
+            job_id,
+            song,
+            original_path,
+            run_demucs,
+            run_whisper,
+            force_separate,
+        )
+        return job
+
+    def _run_ai_enhance_worker(
+        self,
+        job_id: str,
+        song: SongAnalysisSchema,
+        original_path,
+        run_demucs: bool,
+        run_whisper: bool,
+        force_separate: bool,
+    ) -> None:
+        try:
+            updated = self._analyze_with_optional_gpu(
+                job_id,
+                audio_path=original_path,
+                video_id=song.video_id,
+                title=song.title,
+                artist=song.artist,
+                use_ai_gpu=True,
+                run_demucs=run_demucs,
+                run_whisper=run_whisper,
+                force_separate=force_separate,
+            )
+            # Nếu không chạy Whisper mà bài cũ đã có lời thì giữ lại lời cũ
+            if not run_whisper and not updated.lyrics and song.lyrics:
+                updated = updated.model_copy(
+                    update={"lyrics": song.lyrics, "lyrics_source": song.lyrics_source}
+                )
+            self.cache.save_song(updated)
+            self._update_job(
+                job_id,
+                status="done",
+                progress=100,
+                message="Tách giọng & khớp lời bằng AI GPU hoàn tất!",
+                video_id=song.video_id,
+            )
+        except Exception as exc:
+            clean_err = ANSI_RE.sub("", str(exc)).strip()
+            self._update_job(
+                job_id,
+                status="error",
+                progress=0,
+                message="Phân tích AI GPU gặp lỗi.",
+                error=clean_err,
             )
 
 
