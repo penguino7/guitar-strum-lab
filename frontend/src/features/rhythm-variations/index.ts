@@ -1,4 +1,5 @@
 export { RhythmPatternPanel } from './components/RhythmPatternPanel';
+export { CompactPatternStrip } from './components/CompactPatternStrip';
 export { RHYTHM_PATTERNS, RHYTHM_STYLE_META, ACTION_META } from './engine/patterns';
 export {
   getCompatibleStyles,

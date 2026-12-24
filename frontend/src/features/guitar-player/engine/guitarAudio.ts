@@ -56,8 +56,10 @@ function buildLocalAcousticBuffers(): Record<number, string> {
 export class GuitarAudioEngine {
   private ctx: AudioContext | null = null;
   private guitarBus: GainNode | null = null;
+  private bodyWarmthFilter: BiquadFilterNode | null = null;
   private deHarshFilter: BiquadFilterNode | null = null;
   private smoothHighsFilter: BiquadFilterNode | null = null;
+  private wetReverbGain: GainNode | null = null;
   private masterGain: GainNode | null = null;
   private instruments = new Map<GuitarTone, PlayableInstrument>();
   private loadingPromises = new Map<GuitarTone, Promise<PlayableInstrument | null>>();
@@ -152,22 +154,41 @@ export class GuitarAudioEngine {
     master.connect(ctx.destination);
 
     this.guitarBus = input;
+    this.bodyWarmthFilter = bodyWarmth;
     this.deHarshFilter = deHarsh;
     this.smoothHighsFilter = smoothHighs;
+    this.wetReverbGain = wetGain;
     this.masterGain = master;
     this.applyToneEq(this.currentTone);
   }
 
   private applyToneEq(tone: GuitarTone): void {
-    if (!this.ctx || !this.deHarshFilter || !this.smoothHighsFilter) return;
+    if (
+      !this.ctx ||
+      !this.bodyWarmthFilter ||
+      !this.deHarshFilter ||
+      !this.smoothHighsFilter ||
+      !this.wetReverbGain
+    ) {
+      return;
+    }
     const now = this.ctx.currentTime;
     if (tone === 'electric_guitar_jazz') {
+      this.bodyWarmthFilter.frequency.setTargetAtTime(175, now, 0.03);
+      this.bodyWarmthFilter.gain.setTargetAtTime(1.6, now, 0.03);
+      this.deHarshFilter.frequency.setTargetAtTime(3000, now, 0.03);
       this.deHarshFilter.gain.setTargetAtTime(-2.2, now, 0.03);
-      this.smoothHighsFilter.frequency.setTargetAtTime(3600, now, 0.03);
+      this.smoothHighsFilter.frequency.setTargetAtTime(3500, now, 0.03);
+      this.wetReverbGain.gain.setTargetAtTime(0.14, now, 0.03);
     } else {
-      // Sample Dây sắt thu âm thật: giữ độ sáng mộc tự nhiên (~7.2kHz), chỉ dịu rất nhẹ 3.1kHz
-      this.deHarshFilter.gain.setTargetAtTime(-1.8, now, 0.03);
-      this.smoothHighsFilter.frequency.setTargetAtTime(7200, now, 0.03);
+      // Chất âm Dây sắt Close-Mic Indie / Lo-fi ấm mộc (kiểu "Anh Đếch Cần Gì Nhiều Ngoài Em"):
+      // Ấm gần micro (200Hz), cắt tiếng móng sắt gắt (2.7kHz), đóng LPF tròn tiếng (3.2kHz) và khô gọn ít vang
+      this.bodyWarmthFilter.frequency.setTargetAtTime(200, now, 0.03);
+      this.bodyWarmthFilter.gain.setTargetAtTime(3.2, now, 0.03);
+      this.deHarshFilter.frequency.setTargetAtTime(2700, now, 0.03);
+      this.deHarshFilter.gain.setTargetAtTime(-3.8, now, 0.03);
+      this.smoothHighsFilter.frequency.setTargetAtTime(3250, now, 0.03);
+      this.wetReverbGain.gain.setTargetAtTime(0.06, now, 0.03);
     }
   }
 
@@ -230,7 +251,7 @@ export class GuitarAudioEngine {
               buffers: buildLocalAcousticBuffers(),
               destination: this.guitarBus ?? ctx.destination,
               volume: 100,
-              decayTime: 0.16,
+              decayTime: 0.11,
             });
             await sampler.load;
             this.instruments.set(tone, sampler);
@@ -348,8 +369,8 @@ export class GuitarAudioEngine {
           note: clampedMidi,
           time: safeTime,
           velocity: finalVelocity,
-          duration,
-          decayTime: 0.16,
+          duration: Math.min(duration, 1.55),
+          decayTime: 0.11,
           detune: detuneCents,
         });
         this.activeStringStops[stringIdx] = stopFn;
