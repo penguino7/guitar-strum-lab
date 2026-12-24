@@ -41,6 +41,17 @@ export interface Bar {
   chords: ChordEvent[];
 }
 
+export type LyricsSource = 'youtube' | 'lrclib' | 'custom';
+
+export interface LyricLine {
+  /** Thời điểm bắt đầu câu hát (giây) */
+  start: number;
+  /** Thời điểm kết thúc câu hát (giây) */
+  end: number;
+  /** Nội dung câu hát */
+  text: string;
+}
+
 export interface RhythmPrediction {
   style: RhythmStyle;
   confidence: number; // 0..1
@@ -65,11 +76,39 @@ export interface SongAnalysis {
   /** Mốc thời gian từng phách thực tế của audio (giây) */
   beats: number[];
   bars: Bar[];
+  /** Lời bài hát đồng bộ theo thời gian (YouTube / LRCLIB / Custom) */
+  lyrics?: LyricLine[];
+  lyricsSource?: LyricsSource | null;
   audioUrls?: {
     original?: string;
     vocals?: string;
     accompaniment?: string;
   };
+  analyzedAt?: string;
+  processingSeconds?: number;
+}
+
+export interface SongSummary {
+  videoId: string;
+  title: string;
+  artist?: string;
+  bpm: number;
+  timeSignature: TimeSignature;
+  key: string;
+  suggestedCapo: number;
+  playKey: string;
+  suggestedRhythm: RhythmStyle;
+  totalBars: number;
+  analyzedAt?: string;
+}
+
+export interface AnalysisJobStatus {
+  jobId: string;
+  status: 'queued' | 'running' | 'done' | 'error';
+  progress: number;
+  message: string;
+  videoId?: string | null;
+  error?: string | null;
 }
 
 /**
