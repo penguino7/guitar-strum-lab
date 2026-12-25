@@ -6,6 +6,7 @@ import librosa
 import numpy as np
 
 from app.mir.beat_tracker import BeatTrackingResult
+from app.mir.btc_chord_model import predict_btc_chord_probs
 from app.songs.schemas import BarSchema, ChordEventSchema
 
 # 24 hợp âm cơ bản: 0..11 là 12 hợp âm Trưởng, 12..23 là 12 hợp âm Thứ
@@ -75,6 +76,50 @@ def _build_harmonic_affinity_matrix() -> np.ndarray:
 HARMONIC_AFFINITY = _build_harmonic_affinity_matrix()
 
 
+def _viterbi_from_emissions(
+    emissions: np.ndarray,
+    beats_per_bar: int = 4,
+    *,
+    change_penalties: tuple[float, float, float] = (0.22, 0.52, 1.35),
+    affinity_scale: float = 1.0,
+) -> list[int]:
+    """Giải mã Viterbi toàn cục từ ma trận điểm emission (24, T)."""
+    num_beats = emissions.shape[1]
+    if num_beats == 0:
+        return []
+
+    dp = np.zeros((24, num_beats), dtype=np.float64)
+    backptr = np.zeros((24, num_beats), dtype=np.int32)
+    dp[:, 0] = emissions[:, 0]
+
+    mid_beat_0based = 3 if beats_per_bar == 6 else (beats_per_bar // 2)
+    p_bar, p_mid, p_weak = change_penalties
+    aff = HARMONIC_AFFINITY * affinity_scale
+
+    for t in range(1, num_beats):
+        beat_pos = t % beats_per_bar
+        if beat_pos == 0:
+            change_penalty = p_bar
+        elif beat_pos == mid_beat_0based:
+            change_penalty = p_mid
+        else:
+            change_penalty = p_weak
+
+        trans = np.full((24, 24), -change_penalty, dtype=np.float64) + aff
+        np.fill_diagonal(trans, 0.0)
+
+        scores = dp[:, t - 1 : t] + trans
+        best_prev = np.argmax(scores, axis=0)
+        backptr[:, t] = best_prev
+        dp[:, t] = scores[best_prev, np.arange(24)] + emissions[:, t]
+
+    path = [0] * num_beats
+    path[-1] = int(np.argmax(dp[:, -1]))
+    for t in range(num_beats - 2, -1, -1):
+        path[t] = int(backptr[path[t + 1], t + 1])
+    return path
+
+
 def viterbi_decode_chords(
     beat_chroma: np.ndarray,
     beats_per_bar: int = 4,
@@ -84,48 +129,37 @@ def viterbi_decode_chords(
     beat_chroma: ma trận (12, T) đã chuẩn hóa theo từng phách.
     Trả về danh sách chỉ số trạng thái 0..23 dài T.
     """
-    num_beats = beat_chroma.shape[1]
-    if num_beats == 0:
+    if beat_chroma.shape[1] == 0:
         return []
 
-    # Chuẩn hóa từng cột chroma để tính cosine similarity với 24 template
     col_norms = np.linalg.norm(beat_chroma, axis=0, keepdims=True)
     norm_chroma = beat_chroma / np.maximum(col_norms, 1e-8)
-    # Emission score (24, T) nằm trong [0, 1]
     emissions = CHORD_TEMPLATES @ norm_chroma
+    return _viterbi_from_emissions(emissions, beats_per_bar=beats_per_bar)
 
-    dp = np.zeros((24, num_beats), dtype=np.float64)
-    backptr = np.zeros((24, num_beats), dtype=np.int32)
-    dp[:, 0] = emissions[:, 0]
 
-    mid_beat_0based = 3 if beats_per_bar == 6 else (beats_per_bar // 2)
+def _sync_btc_probs_to_beats(
+    probs_24: np.ndarray,
+    frame_times: np.ndarray,
+    beat_times: list[float],
+    total_duration: float,
+) -> np.ndarray:
+    """Gom xác suất 24 hợp âm từ khung 92ms của BTC Transformer về từng phách thực tế."""
+    n_beats = len(beat_times)
+    if n_beats == 0:
+        return np.mean(probs_24, axis=1, keepdims=True)
 
-    for t in range(1, num_beats):
-        beat_pos = t % beats_per_bar
-        # Phạt chuyển hợp âm theo vị trí phách trong ô (Viterbi ưu tiên phách 1 / giữa ô)
-        if beat_pos == 0:
-            change_penalty = 0.22  # Phách 1: dễ đổi hợp âm nhất
-        elif beat_pos == mid_beat_0based:
-            change_penalty = 0.52  # Giữa ô (phách 3 ở 4/4, phách 4 ở 6/8): đổi khi chứng cứ rõ
-        else:
-            change_penalty = 1.35  # Phách phụ (2, 4): phạt nặng để tránh nhảy hợp âm do luyến láy
+    beat_probs = np.zeros((24, n_beats), dtype=np.float64)
+    for b_idx, t0 in enumerate(beat_times):
+        t1 = beat_times[b_idx + 1] if b_idx + 1 < n_beats else total_duration
+        i0 = int(np.searchsorted(frame_times, t0))
+        i1 = int(np.searchsorted(frame_times, max(t0 + 0.05, t1)))
+        i0 = max(0, min(len(frame_times) - 1, i0))
+        i1 = max(i0 + 1, min(len(frame_times), i1))
+        # Dùng trung bình xác suất trên khoảng phách [t0, t1]
+        beat_probs[:, b_idx] = np.mean(probs_24[:, i0:i1], axis=1)
 
-        # Transition matrix tại bước t: giữ nguyên = 0, đổi sang trạng thái khác = -change_penalty + affinity
-        trans = np.full((24, 24), -change_penalty, dtype=np.float64) + HARMONIC_AFFINITY
-        np.fill_diagonal(trans, 0.0)
-
-        # scores[prev, curr] = dp[prev, t-1] + trans[prev, curr]
-        scores = dp[:, t - 1 : t] + trans
-        best_prev = np.argmax(scores, axis=0)
-        backptr[:, t] = best_prev
-        dp[:, t] = scores[best_prev, np.arange(24)] + emissions[:, t]
-
-    # Truy vết ngược tìm chuỗi tối ưu toàn cục
-    path = [0] * num_beats
-    path[-1] = int(np.argmax(dp[:, -1]))
-    for t in range(num_beats - 2, -1, -1):
-        path[t] = int(backptr[path[t + 1], t + 1])
-    return path
+    return beat_probs
 
 
 @dataclass
@@ -199,33 +233,67 @@ def detect_chords(
     sr: int,
     beat_tracking: BeatTrackingResult,
     hop_length: int = 512,
+    use_btc: bool = True,
 ) -> ChordDetectionResult:
-    """Tách thành phần hòa âm (HPSS) -> trích Chroma CQT theo phách -> giải mã bằng Viterbi."""
-    # Lọc bỏ trống/percussive trước khi tính Chroma để hợp âm sạch hơn rõ rệt
-    y_harmonic = librosa.effects.harmonic(y=y, margin=3.0)
+    """
+    Nhận diện hợp âm chuẩn phòng thu:
+    - Ưu tiên 1: Mạng Deep Learning **BTC Bi-Directional Transformer** (PyTorch CUDA/CPU, 144-bin Log-CQT)
+      kết hợp Beat-Sync Log-Probability Viterbi (chuẩn kiến trúc Moises / ChordMini).
+    - Fallback tự động: HPSS Harmonic Chroma CQT + Viterbi (khi chưa tải trọng số BTC hoặc audio cực ngắn).
+    """
+    beat_chord_ids: list[int] | None = None
+    global_chroma: np.ndarray | None = None
+    total_dur = float(len(y)) / float(max(1, sr))
 
-    chroma = librosa.feature.chroma_cqt(
-        y=y_harmonic,
-        sr=sr,
-        hop_length=hop_length,
-        bins_per_octave=36,
-    )
-    global_chroma = np.mean(chroma, axis=1)
+    # Thử chạy BTC Bi-Directional Transformer trên audio thực (>= 8s để có đủ ngữ cảnh Transformer)
+    # Khi BTC chạy thành công, bỏ qua bước HPSS CPU nặng (~25s) và suy global_chroma sạch trực tiếp từ BTC!
+    if use_btc and total_dur >= 8.0:
+        try:
+            btc_out = predict_btc_chord_probs(y, sr=sr)
+            if btc_out is not None:
+                probs_24, frame_times = btc_out
+                beat_probs = _sync_btc_probs_to_beats(
+                    probs_24,
+                    frame_times,
+                    beat_tracking.beat_times,
+                    total_dur,
+                )
+                # Log-likelihood emission cho Viterbi (phạt nhẹ chuyển hợp âm ở phách 1, chặt ở phách phụ)
+                log_emissions = np.log(np.clip(beat_probs, 1e-4, 1.0))
+                beat_chord_ids = _viterbi_from_emissions(
+                    log_emissions,
+                    beats_per_bar=beat_tracking.beats_per_bar,
+                    change_penalties=(0.55, 1.35, 3.20),
+                    affinity_scale=2.2,
+                )
+                global_chroma = CHORD_TEMPLATES.T @ np.mean(probs_24, axis=1)
+        except Exception:
+            beat_chord_ids = None
 
-    beat_frames = beat_tracking.beat_frames
-    if len(beat_frames) == 0:
-        beat_chroma = global_chroma[:, np.newaxis]
-    else:
-        beat_chroma = librosa.util.sync(
-            chroma,
-            beat_frames,
-            aggregate=np.median,
+    if beat_chord_ids is None or global_chroma is None:
+        y_harmonic = librosa.effects.harmonic(y=y, margin=3.0)
+        chroma = librosa.feature.chroma_cqt(
+            y=y_harmonic,
+            sr=sr,
+            hop_length=hop_length,
+            bins_per_octave=36,
         )
-        # librosa.util.sync trả về số cột = len(beat_frames) + 1 (thêm đoạn đầu 0..beat[0])
-        if beat_chroma.shape[1] > len(beat_frames):
-            beat_chroma = beat_chroma[:, -len(beat_frames) :]
+        global_chroma = np.mean(chroma, axis=1)
 
-    beat_chord_ids = viterbi_decode_chords(beat_chroma, beats_per_bar=beat_tracking.beats_per_bar)
+        beat_frames = beat_tracking.beat_frames
+        if len(beat_frames) == 0:
+            beat_chroma = global_chroma[:, np.newaxis]
+        else:
+            beat_chroma = librosa.util.sync(
+                chroma,
+                beat_frames,
+                aggregate=np.median,
+            )
+            if beat_chroma.shape[1] > len(beat_frames):
+                beat_chroma = beat_chroma[:, -len(beat_frames) :]
+
+        beat_chord_ids = viterbi_decode_chords(beat_chroma, beats_per_bar=beat_tracking.beats_per_bar)
+
     bars, change_rate, minor_ratio = format_bars_with_chords(
         beat_tracking,
         beat_chord_ids,

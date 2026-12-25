@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import numpy as np
 
-from app.mir.chord_detector import CHORD_LABELS_FLAT, CHORD_TEMPLATES, viterbi_decode_chords
+from app.mir.chord_detector import (
+    CHORD_LABELS_FLAT,
+    CHORD_TEMPLATES,
+    _sync_btc_probs_to_beats,
+    _viterbi_from_emissions,
+    viterbi_decode_chords,
+)
 from app.mir.key_capo import detect_key_and_capo
 from app.mir.rhythm_classifier import classify_rhythm
 
@@ -78,3 +84,37 @@ def test_rhythm_classifier_distinguishes_ballad_funk_and_slow_rock() -> None:
         minor_ratio=0.3,
     )
     assert best_68 == "slow-rock"
+
+
+def test_btc_prob_sync_and_log_viterbi_decodes_clean_ballad_progression() -> None:
+    """
+    Kiểm thử gom xác suất frame 92ms của BTC Transformer về từng phách
+    và giải mã Log-Probability Viterbi: Am(21) -> G(7) -> Em(16) -> F(5).
+    """
+    n_frames = 160  # 16 giây ở 10 frame/giây
+    frame_times = np.arange(n_frames, dtype=np.float64) * 0.1
+    probs = np.full((24, n_frames), 0.002, dtype=np.float64)
+    # 4 ô nhịp, mỗi ô 4 giây (4 phách x 1.0s)
+    bar_cids = [21, 7, 16, 5]  # Am, G, Em, F
+    for bar_i, cid in enumerate(bar_cids):
+        probs[cid, bar_i * 40 : (bar_i + 1) * 40] = 0.85
+    # Thêm 1 frame nhiễu ngắn ở giữa ô 1 (phách 2)
+    probs[:, 14:16] = 0.002
+    probs[1, 14:16] = 0.80  # nhiễu C# thoáng qua 0.2s
+    probs /= probs.sum(axis=0, keepdims=True)
+
+    beat_times = [float(i) for i in range(16)]
+    beat_probs = _sync_btc_probs_to_beats(probs, frame_times, beat_times, total_duration=16.0)
+    assert beat_probs.shape == (24, 16)
+
+    log_em = np.log(np.clip(beat_probs, 1e-4, 1.0))
+    decoded = _viterbi_from_emissions(
+        log_em,
+        beats_per_bar=4,
+        change_penalties=(0.55, 1.35, 3.20),
+        affinity_scale=2.2,
+    )
+    assert decoded[0:4] == [21, 21, 21, 21]
+    assert decoded[4:8] == [7, 7, 7, 7]
+    assert decoded[8:12] == [16, 16, 16, 16]
+    assert decoded[12:16] == [5, 5, 5, 5]

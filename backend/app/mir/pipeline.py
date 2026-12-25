@@ -49,7 +49,7 @@ def analyze_audio_file(
     report(40, "Đang phân tích BPM, nhịp và chia ô nhịp...")
     beat_res = track_beats_and_bars(y, int(sr))
 
-    report(65, "Đang nhận diện hợp âm theo phách (Chroma CQT + Viterbi)...")
+    report(65, "Đang nhận diện hợp âm bằng AI Transformer (BTC + Viterbi)...")
     chord_res = detect_chords(y, int(sr), beat_res)
 
     report(76, "Đang chuẩn hóa nhịp (chống nhanh x2) và căn lại phách 1...")
