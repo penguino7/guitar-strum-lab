@@ -20,8 +20,10 @@ import {
 } from '@/features/chord-harmony';
 import {
   CompactPatternStrip,
-  resolvePatternForBar,
+  DiscoveredPatternsPanel,
+  resolvePatternForSongBar,
   RHYTHM_STYLE_META,
+  type GrooveDisplayMode,
 } from '@/features/rhythm-variations';
 import {
   guitarAudio,
@@ -42,10 +44,12 @@ import {
 } from '@/features/song-analysis';
 
 type ActiveTab = 'library' | 'song' | 'practice';
-type AudioTrackMode = 'original' | 'vocals' | 'accompaniment';
+type AudioTrackMode = 'original' | 'vocals' | 'accompaniment' | 'guitar';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('library');
+  const [practiceStartStep, setPracticeStartStep] = useState<'left-hand' | 'right-hand' | 'full-song'>('left-hand');
+  const [practiceInitialPatternId, setPracticeInitialPatternId] = useState<string | undefined>(undefined);
 
   const [song, setSong] = useState<SongAnalysis>(MOCK_SONGS[0]);
 
@@ -57,8 +61,9 @@ export function App() {
   const [loopRange, setLoopRange] = useState<LoopRange | null>(null);
   const [barsPerSegment, setBarsPerSegment] = useState<number>(4);
 
-  // State điệu gợi ý đang chọn (tự động đổi biến thể theo cao trào của bài)
+  // State điệu gợi ý đang chọn & ưu tiên Groove bản thu (Section Groove Folding)
   const [selectedStyle, setSelectedStyle] = useState<RhythmStyle>(song.suggestedRhythm);
+  const [grooveMode, setGrooveMode] = useState<GrooveDisplayMode>('groove');
 
   // State bộ phát tiếng Guitar
   const [isPlaying, setIsPlaying] = useState(false);
@@ -105,11 +110,24 @@ export function App() {
     return chordSummary[0]?.symbol ?? playKey;
   }, [chordSummary, selectedChord, playKey]);
 
+  const hasSongGrooves =
+    (song.pickingDiscovery?.patterns.length ?? 0) > 0 || (song.sectionGrooves?.length ?? 0) > 0;
+  const effectiveGrooveMode: GrooveDisplayMode = hasSongGrooves ? grooveMode : 'preset';
+
   const playableBars: PlayableBar[] = useMemo(
     () =>
       coloredBars.map((bar) => ({
         barIndex: bar.barIndex,
-        pattern: resolvePatternForBar(selectedStyle, bar.energy, 'auto'),
+        pattern: resolvePatternForSongBar({
+          style: selectedStyle,
+          barEnergy: bar.energy,
+          barIndex: bar.barIndex,
+          barSection: bar.section,
+          pickingDiscovery: song.pickingDiscovery,
+          sectionGrooves: song.sectionGrooves,
+          timeSignature: song.timeSignature,
+          preferSongGroove: effectiveGrooveMode === 'groove',
+        }),
         chords: bar.chords.map((evt) => {
           const voicing = getGuitarVoicing(evt.displayChord);
           return {
@@ -120,7 +138,15 @@ export function App() {
           };
         }),
       })),
-    [coloredBars, selectedStyle, capo],
+    [
+      coloredBars,
+      selectedStyle,
+      song.pickingDiscovery,
+      song.sectionGrooves,
+      song.timeSignature,
+      effectiveGrooveMode,
+      capo,
+    ],
   );
 
   const snapshotRef = useRef<PlaybackStateSnapshot>({
@@ -184,6 +210,12 @@ export function App() {
     setSelectedColorNote(undefined);
     setLoopRange(null);
     setSelectedStyle(nextSong.suggestedRhythm);
+    setGrooveMode(
+      (nextSong.pickingDiscovery?.patterns.length ?? 0) > 0 ||
+        (nextSong.sectionGrooves?.length ?? 0) > 0
+        ? 'groove'
+        : 'preset',
+    );
     setLyricsError(null);
     setAiEnhanceJob(null);
     setAiEnhanceError(null);
@@ -232,6 +264,7 @@ export function App() {
       const job = await startAiEnhanceSong(song.videoId, {
         runDemucs: true,
         runWhisper: true,
+        runTab: true,
       });
       setAiEnhanceJob(job);
 
@@ -249,6 +282,9 @@ export function App() {
             setBpm(Math.max(40, Math.min(150, Math.round(refreshed.bpm))));
             setCapo(refreshed.suggestedCapo);
             setSelectedStyle(refreshed.suggestedRhythm);
+            if ((refreshed.sectionGrooves?.length ?? 0) > 0) {
+              setGrooveMode('groove');
+            }
           } else if (latest.status === 'error') {
             if (aiPollRef.current !== null) {
               window.clearInterval(aiPollRef.current);
@@ -348,7 +384,14 @@ export function App() {
       const currentBar = coloredBars.find((b) => nowSec >= b.start && nowSec < b.end);
       if (currentBar) {
         setActiveBarIndex(currentBar.barIndex);
-        const barPattern = resolvePatternForBar(selectedStyle, currentBar.energy, 'auto');
+        const barPattern = resolvePatternForSongBar({
+          style: selectedStyle,
+          barEnergy: currentBar.energy,
+          barSection: currentBar.section,
+          sectionGrooves: song.sectionGrooves,
+          timeSignature: song.timeSignature,
+          preferSongGroove: effectiveGrooveMode === 'groove',
+        });
         setPlayingPattern(barPattern);
 
         const barDur = Math.max(0.05, currentBar.end - currentBar.start);
@@ -373,7 +416,16 @@ export function App() {
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isOriginalPlaying, coloredBars, loopRange, selectedStyle, song.beatsPerBar]);
+  }, [
+    isOriginalPlaying,
+    coloredBars,
+    loopRange,
+    selectedStyle,
+    song.beatsPerBar,
+    song.sectionGrooves,
+    song.timeSignature,
+    effectiveGrooveMode,
+  ]);
 
   const handleSeekOriginalBar = (barIndex: number) => {
     const audioEl = originalAudioRef.current;
@@ -381,6 +433,12 @@ export function App() {
     if (!audioEl || !targetBar) return;
     audioEl.currentTime = targetBar.start;
     setActiveBarIndex(barIndex);
+  };
+
+  const handleSeekOriginalTime = (sec: number) => {
+    const audioEl = originalAudioRef.current;
+    if (!audioEl) return;
+    audioEl.currentTime = Math.max(0, sec);
   };
 
   const handleChangeAudioSpeed = (rate: number) => {
@@ -394,6 +452,17 @@ export function App() {
     schedulerRef.current?.stop();
     originalAudioRef.current?.pause();
     setIsOriginalPlaying(false);
+    setPracticeStartStep('left-hand');
+    setPracticeInitialPatternId(undefined);
+    setActiveTab('practice');
+  };
+
+  const handlePracticeDiscoveredPattern = (pattern: RhythmPattern) => {
+    schedulerRef.current?.stop();
+    originalAudioRef.current?.pause();
+    setIsOriginalPlaying(false);
+    setPracticeStartStep('right-hand');
+    setPracticeInitialPatternId(pattern.id);
     setActiveTab('practice');
   };
 
@@ -433,6 +502,7 @@ export function App() {
 
   const handleChangeStyle = (nextStyle: RhythmStyle) => {
     setSelectedStyle(nextStyle);
+    setGrooveMode('preset');
   };
 
   const handleChangeTone = (nextTone: GuitarTone) => {
@@ -445,22 +515,33 @@ export function App() {
     guitarAudio.setVolume(nextVol / 100);
   };
 
-  const previewEnergy = loopRange ? coloredBars[loopRange.startBar]?.energy ?? 'low' : 'low';
+  const previewBar = loopRange ? coloredBars[loopRange.startBar] : coloredBars[0];
   const activePattern =
     (isPlaying || isOriginalPlaying) && playingPattern
       ? playingPattern
-      : resolvePatternForBar(selectedStyle, previewEnergy, 'auto');
+      : resolvePatternForSongBar({
+          style: selectedStyle,
+          barEnergy: previewBar?.energy ?? 'low',
+          barSection: previewBar?.section,
+          sectionGrooves: song.sectionGrooves,
+          timeSignature: song.timeSignature,
+          preferSongGroove: effectiveGrooveMode === 'groove',
+        });
 
   const originalAudioUrl = resolveMediaUrl(song.audioUrls?.original);
   const vocalsAudioUrl = resolveMediaUrl(song.audioUrls?.vocals);
   const accompanimentAudioUrl = resolveMediaUrl(song.audioUrls?.accompaniment);
+  const guitarAudioUrl = resolveMediaUrl(song.audioUrls?.guitar);
   const hasSeparatedStems = Boolean(vocalsAudioUrl && accompanimentAudioUrl);
+  const hasTabNotes = (song.tabNotes?.length ?? 0) > 0;
   const activeAudioUrl =
-    audioTrack === 'vocals' && vocalsAudioUrl
-      ? vocalsAudioUrl
-      : audioTrack === 'accompaniment' && accompanimentAudioUrl
-        ? accompanimentAudioUrl
-        : originalAudioUrl;
+    audioTrack === 'guitar' && guitarAudioUrl
+      ? guitarAudioUrl
+      : audioTrack === 'vocals' && vocalsAudioUrl
+        ? vocalsAudioUrl
+        : audioTrack === 'accompaniment' && accompanimentAudioUrl
+          ? accompanimentAudioUrl
+          : originalAudioUrl;
   const isAiEnhancing =
     aiEnhanceJob?.status === 'queued' || aiEnhanceJob?.status === 'running';
 
@@ -543,6 +624,8 @@ export function App() {
             selectedStyle={selectedStyle}
             guitarTone={guitarTone}
             volume={volume}
+            initialStep={practiceStartStep}
+            initialPatternId={practiceInitialPatternId}
             onChangeTone={handleChangeTone}
             onBackToSong={() => handleSwitchTab('song')}
             onGoToLibrary={() => handleSwitchTab('library')}
@@ -640,7 +723,7 @@ export function App() {
                       type="button"
                       disabled={isAiEnhancing}
                       onClick={() => void handleStartAiEnhance()}
-                      title="Tách giọng hát (Demucs GPU) + nhận hợp âm sạch + khớp lời từng chữ (Whisper GPU)"
+                      title="Tách 6-stem Vocals/Guitar (Demucs GPU) + bóc Tab 6 dây (Basic Pitch) + căn lời chuẩn (Forced Alignment GPU)"
                       className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-teal-brand/40 bg-teal-soft px-3.5 py-2 text-xs font-bold text-teal-brand transition hover:bg-teal-brand hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       {isAiEnhancing ? (
@@ -648,7 +731,11 @@ export function App() {
                       ) : (
                         <Sparkles className="h-3.5 w-3.5" />
                       )}
-                      {hasSeparatedStems ? 'Chạy lại AI GPU' : 'Tách giọng & Lời AI (GPU)'}
+                      {hasSeparatedStems && hasTabNotes
+                        ? 'Chạy lại AI GPU'
+                        : hasSeparatedStems
+                          ? 'Bóc Tab 6 dây & Guitar (GPU)'
+                          : 'Tách Guitar, Tab & Lời AI (GPU)'}
                     </button>
                   )}
 
@@ -700,26 +787,33 @@ export function App() {
                     <div className="inline-flex overflow-hidden rounded-lg border border-border-warm bg-white text-xs font-semibold">
                       {(
                         [
-                          { id: 'original', label: 'Cả bài' },
-                          { id: 'vocals', label: 'Chỉ giọng hát' },
-                          { id: 'accompaniment', label: 'Chỉ nhạc nền' },
+                          { id: 'original', label: 'Cả bài', available: true },
+                          { id: 'guitar', label: 'Chỉ tiếng Guitar', available: Boolean(guitarAudioUrl) },
+                          { id: 'vocals', label: 'Chỉ giọng hát', available: Boolean(vocalsAudioUrl) },
+                          {
+                            id: 'accompaniment',
+                            label: 'Chỉ nhạc nền',
+                            available: Boolean(accompanimentAudioUrl),
+                          },
                         ] as const
-                      ).map((opt, idx) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => handleSwitchAudioTrack(opt.id)}
-                          className={`cursor-pointer px-2.5 py-1.5 transition ${
-                            idx > 0 ? 'border-l border-border-warm' : ''
-                          } ${
-                            audioTrack === opt.id
-                              ? 'bg-teal-brand text-white'
-                              : 'text-ink hover:bg-cell'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
+                      )
+                        .filter((opt) => opt.available)
+                        .map((opt, idx) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => handleSwitchAudioTrack(opt.id)}
+                            className={`cursor-pointer px-2.5 py-1.5 transition ${
+                              idx > 0 ? 'border-l border-border-warm' : ''
+                            } ${
+                              audioTrack === opt.id
+                                ? 'bg-teal-brand text-white'
+                                : 'text-ink hover:bg-cell'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
                     </div>
                   )}
 
@@ -745,7 +839,7 @@ export function App() {
                     className="h-9 flex-1 min-w-[220px]"
                   />
                   <div className="inline-flex overflow-hidden rounded-lg border border-border-warm bg-white text-xs font-semibold">
-                    {[0.75, 0.85, 1].map((rate, i) => (
+                    {[0.5, 0.75, 0.85, 1].map((rate, i) => (
                       <button
                         key={rate}
                         type="button"
@@ -762,32 +856,37 @@ export function App() {
               )}
             </section>
 
-            {/* Bố cục Studio 2 cột: Trái (Điều khiển + Sơ đồ tay + Điệu) | Phải (Lời & Hợp âm tự cuộn) */}
+            {/* Bố cục Studio 2 cột: Trái (Tay phải + Sơ đồ 6 dây gọn tầm mắt) | Phải (Lời, Hợp âm & Tab 6 dây tự cuộn) */}
             <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
-              {/* CỘT TRÁI: Công cụ tập đàn cố định tầm mắt */}
+              {/* CỘT TRÁI: Gộp gọn Tay phải + Nghe mẫu thành 1 thẻ, đẩy Sơ đồ 6 dây lên ngay dưới */}
               <div className="space-y-4 lg:col-span-5">
                 <CompactPatternStrip
                   pattern={activePattern}
                   beatsPerBar={song.beatsPerBar}
                   activeStepIndex={activeStepIndex}
-                />
-
-                <PlayerBar
-                  isPlaying={isPlaying}
-                  isLoadingAudio={isLoadingAudio}
-                  bpm={bpm}
-                  originalBpm={Math.round(song.bpm)}
-                  guitarTone={guitarTone}
-                  metronomeEnabled={metronomeEnabled}
-                  volume={volume}
-                  activeBarIndex={activeBarIndex}
-                  activeChordSymbol={playingChordSymbol}
-                  activePatternName={activePattern.name}
-                  onTogglePlay={() => void handleTogglePlay()}
-                  onChangeBpm={setBpm}
-                  onChangeTone={handleChangeTone}
-                  onToggleMetronome={() => setMetronomeEnabled((m) => !m)}
-                  onChangeVolume={handleChangeVolume}
+                  hasSongGrooves={hasSongGrooves}
+                  grooveMode={effectiveGrooveMode}
+                  onChangeGrooveMode={setGrooveMode}
+                  footer={
+                    <PlayerBar
+                      embedded
+                      isPlaying={isPlaying}
+                      isLoadingAudio={isLoadingAudio}
+                      bpm={bpm}
+                      originalBpm={Math.round(song.bpm)}
+                      guitarTone={guitarTone}
+                      metronomeEnabled={metronomeEnabled}
+                      volume={volume}
+                      activeBarIndex={activeBarIndex}
+                      activeChordSymbol={playingChordSymbol}
+                      activePatternName={activePattern.name}
+                      onTogglePlay={() => void handleTogglePlay()}
+                      onChangeBpm={setBpm}
+                      onChangeTone={handleChangeTone}
+                      onToggleMetronome={() => setMetronomeEnabled((m) => !m)}
+                      onChangeVolume={handleChangeVolume}
+                    />
+                  }
                 />
 
                 <ChordSummaryPanel
@@ -810,6 +909,25 @@ export function App() {
                   }}
                   onPreviewChord={handlePreviewChord}
                 />
+
+                {song.pickingDiscovery && song.pickingDiscovery.patterns.length > 0 && (
+                  <DiscoveredPatternsPanel
+                    discovery={song.pickingDiscovery}
+                    bars={coloredBars}
+                    tabSource={song.tabSource}
+                    bpm={bpm}
+                    beatsPerBar={song.beatsPerBar}
+                    timeSignature={song.timeSignature}
+                    selectedStyle={selectedStyle}
+                    capo={capo}
+                    guitarTone={guitarTone}
+                    volume={volume}
+                    activeBarIndex={activeBarIndex}
+                    guitarAudioUrl={guitarAudioUrl || originalAudioUrl}
+                    onSeekBar={activeAudioUrl ? handleSeekOriginalBar : undefined}
+                    onPracticePattern={handlePracticeDiscoveredPattern}
+                  />
+                )}
 
                 <section className="rounded-2xl border border-border-warm bg-card p-5 shadow-xs">
                   <h2 className="text-sm font-extrabold tracking-wide uppercase text-ink">
@@ -879,6 +997,15 @@ export function App() {
                   barsPerSegment={barsPerSegment}
                   lyrics={song.lyrics}
                   lyricsSource={song.lyricsSource}
+                  tabNotes={song.tabNotes}
+                  tabSource={song.tabSource}
+                  rightHandEvents={song.rightHandEvents}
+                  practiceAudioUrl={guitarAudioUrl || originalAudioUrl}
+                  practiceAudioLabel={guitarAudioUrl ? 'Tiếng Guitar gốc' : 'Bản thu gốc'}
+                  capo={capo}
+                  guitarTone={guitarTone}
+                  volume={volume}
+                  isAiEnhancing={isAiEnhancing}
                   canManageLyrics={!isDemoSong}
                   isFetchingLyrics={isFetchingLyrics}
                   lyricsError={lyricsError}
@@ -890,6 +1017,8 @@ export function App() {
                     }
                   }}
                   onSeekBar={activeAudioUrl ? handleSeekOriginalBar : undefined}
+                  onSeekTime={activeAudioUrl ? handleSeekOriginalTime : undefined}
+                  onRequestAiEnhance={!isDemoSong ? () => void handleStartAiEnhance() : undefined}
                   onChangeLoopRange={setLoopRange}
                   onChangeBarsPerSegment={setBarsPerSegment}
                   onFetchLyrics={(opts) => void handleFetchLyrics(opts)}

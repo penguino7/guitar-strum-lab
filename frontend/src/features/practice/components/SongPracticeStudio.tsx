@@ -24,6 +24,8 @@ interface SongPracticeStudioProps {
   selectedStyle: RhythmStyle;
   guitarTone: GuitarTone;
   volume: number;
+  initialStep?: PracticeStep;
+  initialPatternId?: string;
   onChangeTone: (tone: GuitarTone) => void;
   onBackToSong: () => void;
   onGoToLibrary: () => void;
@@ -66,11 +68,13 @@ export function SongPracticeStudio({
   selectedStyle,
   guitarTone,
   volume,
+  initialStep = 'left-hand',
+  initialPatternId,
   onChangeTone,
   onBackToSong,
   onGoToLibrary,
 }: SongPracticeStudioProps) {
-  const [step, setStep] = useState<PracticeStep>('left-hand');
+  const [step, setStep] = useState<PracticeStep>(initialStep);
 
   const { playKey, coloredBars } = useMemo(
     () => buildColoredBars(song.bars, song.key, capo, colorLevel),
@@ -199,8 +203,10 @@ export function SongPracticeStudio({
 
       {step === 'right-hand' && (
         <RightHandDrillStage
-          songId={song.videoId}
+          song={song}
+          coloredBars={coloredBars}
           selectedStyle={selectedStyle}
+          timeSignature={song.timeSignature}
           chords={chordSummary}
           representativeLoop={representativeLoop}
           capo={capo}
@@ -208,6 +214,7 @@ export function SongPracticeStudio({
           beatsPerBar={song.beatsPerBar}
           guitarTone={guitarTone}
           volume={volume}
+          initialPatternId={initialPatternId}
           onChangeTone={onChangeTone}
           onNextStage={() => setStep('full-song')}
         />

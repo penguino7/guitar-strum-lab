@@ -58,6 +58,7 @@ export const ACTION_META: Record<StrumAction, ActionDisplayMeta> = {
   U: { symbol: '↑', label: 'Quạt lên', kind: 'strum-up' },
   X: { symbol: '×', label: 'Chát / đập dây', kind: 'chuck' },
   B: { symbol: 'B', label: 'Gảy dây bass', kind: 'bass' },
+  '4': { symbol: '4', label: 'Móc dây 4', kind: 'pluck' },
   '3': { symbol: '3', label: 'Móc dây 3', kind: 'pluck' },
   '2': { symbol: '2', label: 'Móc dây 2', kind: 'pluck' },
   '1': { symbol: '1', label: 'Móc dây 1', kind: 'pluck' },

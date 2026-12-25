@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Flame, Loader2, Play, Square } from 'lucide-react';
-import type { RhythmStyle } from '@/types/song';
+import { Activity, ArrowRight, Flame, Loader2, Music2, Play, Square } from 'lucide-react';
+import { resolveMediaUrl } from '@/lib/apiClient';
+import type { RhythmStyle, SongAnalysis, TimeSignature } from '@/types/song';
 import {
   getGuitarVoicing,
+  RightHandHighway,
   voicingToMidiNotes,
   type ChordSummaryItem,
   type ColoredBar,
+  type LoopRange,
 } from '@/features/chord-harmony';
 import {
   CompactPatternStrip,
+  discoveredPatternToRhythmPattern,
   getPatternsForStyle,
   RHYTHM_STYLE_META,
 } from '@/features/rhythm-variations';
@@ -20,10 +24,13 @@ import {
   type PlayableBar,
   type PlaybackStateSnapshot,
 } from '@/features/guitar-player';
+import { extractSongSections } from '../engine/songPracticeExtractor';
 
 interface RightHandDrillStageProps {
-  songId: string;
+  song: SongAnalysis;
+  coloredBars: ColoredBar[];
   selectedStyle: RhythmStyle;
+  timeSignature: TimeSignature;
   chords: ChordSummaryItem[];
   representativeLoop: ColoredBar[];
   capo: number;
@@ -31,6 +38,7 @@ interface RightHandDrillStageProps {
   beatsPerBar: number;
   guitarTone: GuitarTone;
   volume: number;
+  initialPatternId?: string;
   onChangeTone: (tone: GuitarTone) => void;
   onNextStage: () => void;
 }
@@ -43,8 +51,10 @@ const ENERGY_BADGE: Record<'low' | 'medium' | 'high', { label: string; cls: stri
 };
 
 export function RightHandDrillStage({
-  songId,
+  song,
+  coloredBars,
   selectedStyle,
+  timeSignature,
   chords,
   representativeLoop,
   capo,
@@ -52,12 +62,48 @@ export function RightHandDrillStage({
   beatsPerBar,
   guitarTone,
   volume,
+  initialPatternId,
   onChangeTone,
   onNextStage,
 }: RightHandDrillStageProps) {
-  const stylePatterns = useMemo(() => getPatternsForStyle(selectedStyle), [selectedStyle]);
+  const songId = song.videoId;
+  const hasFollowData =
+    (song.rightHandEvents?.length ?? 0) > 0 || (song.tabNotes?.length ?? 0) > 0;
+  // Mặc định mở thẳng "Theo mẫu nhịp" với Mẫu A / B / C chuẩn nhạc lý (đủ nốt, mượt, dễ tập ngay!)
+  const [drillMode, setDrillMode] = useState<'pattern' | 'follow'>('pattern');
+  const songSections = useMemo(() => extractSongSections(coloredBars), [coloredBars]);
+  const [followLoopRange, setFollowLoopRange] = useState<LoopRange | null>(() => {
+    const first = songSections[0];
+    return first ? { startBar: first.startBar, endBar: Math.min(first.endBar, first.startBar + 7) } : null;
+  });
 
-  const [selectedPatternId, setSelectedPatternId] = useState<string>(stylePatterns[0]?.id ?? '');
+  const guitarAudioUrl = resolveMediaUrl(song.audioUrls?.guitar);
+  const originalAudioUrl = resolveMediaUrl(song.audioUrls?.original);
+
+  const discoveredPatternsList = useMemo(
+    () =>
+      (song.pickingDiscovery?.patterns ?? []).map((dp) => ({
+        dp,
+        corePattern: discoveredPatternToRhythmPattern(dp, false, selectedStyle, timeSignature),
+        fullPattern: discoveredPatternToRhythmPattern(dp, true, selectedStyle, timeSignature),
+      })),
+    [song.pickingDiscovery, selectedStyle, timeSignature],
+  );
+
+  const stylePatterns = useMemo(() => getPatternsForStyle(selectedStyle), [selectedStyle]);
+  const hasRealSongPatterns = discoveredPatternsList.length > 0;
+
+  const allPatterns = useMemo(
+    () =>
+      hasRealSongPatterns
+        ? discoveredPatternsList.flatMap((x) => [x.fullPattern, x.corePattern])
+        : stylePatterns,
+    [hasRealSongPatterns, discoveredPatternsList, stylePatterns],
+  );
+
+  const [selectedPatternId, setSelectedPatternId] = useState<string>(
+    initialPatternId || allPatterns[0]?.id || '',
+  );
   const [leftHandMode, setLeftHandMode] = useState<'single' | 'loop'>('single');
   const [holdChord, setHoldChord] = useState<string>(chords[0]?.symbol ?? 'Am');
   const [bpm, setBpm] = useState<number>(Math.max(45, Math.min(140, Math.round(originalBpm * 0.75))));
@@ -74,14 +120,15 @@ export function RightHandDrillStage({
 
   useEffect(() => {
     schedulerRef.current?.stop();
-    setSelectedPatternId(stylePatterns[0]?.id ?? '');
+    setSelectedPatternId(initialPatternId || allPatterns[0]?.id || '');
     setHoldChord(chords[0]?.symbol ?? 'Am');
     setBpm(Math.max(45, Math.min(140, Math.round(originalBpm * 0.75))));
     setLoopCount(0);
-  }, [songId, selectedStyle, originalBpm]);
+    setDrillMode('pattern');
+  }, [songId, selectedStyle, originalBpm, hasRealSongPatterns, hasFollowData, initialPatternId]);
 
   const activePattern =
-    stylePatterns.find((p) => p.id === selectedPatternId) ?? stylePatterns[0];
+    allPatterns.find((p) => p.id === selectedPatternId) ?? allPatterns[0];
 
   const effectiveHoldChord = chords.some((c) => c.symbol === holdChord)
     ? holdChord
@@ -196,6 +243,112 @@ export function RightHandDrillStage({
 
   return (
     <div className="space-y-5">
+      {/* Thanh chuyển đổi 2 chế độ luyện tay phải: Rải theo bản thu (6 dây) vs Theo mẫu nhịp */}
+      {hasFollowData && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-teal-brand/25 bg-teal-soft/45 px-5 py-3.5 text-xs">
+          <div>
+            <div className="font-extrabold text-ink">Chọn cách luyện tay phải</div>
+            <p className="mt-0.5 text-[11px] text-ink-muted">
+              <strong>Rải theo bản thu</strong> giúp đánh theo từng dây gảy &amp; đập chát y hệt nghệ sĩ;{' '}
+              <strong>Theo mẫu nhịp</strong> giúp thuộc khung điệu cơ bản.
+            </p>
+          </div>
+          <div className="inline-flex overflow-hidden rounded-xl border border-border-warm bg-white font-semibold shadow-2xs">
+            <button
+              type="button"
+              onClick={() => {
+                schedulerRef.current?.stop();
+                setDrillMode('follow');
+              }}
+              className={`cursor-pointer inline-flex items-center gap-1.5 px-3.5 py-2 transition ${
+                drillMode === 'follow' ? 'bg-teal-brand text-white' : 'text-ink hover:bg-cell'
+              }`}
+            >
+              <Activity className="h-3.5 w-3.5" />
+              Rải theo bản thu (6 dây)
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrillMode('pattern')}
+              className={`cursor-pointer inline-flex items-center gap-1.5 border-l border-border-warm px-3.5 py-2 transition ${
+                drillMode === 'pattern' ? 'bg-teal-brand text-white' : 'text-ink hover:bg-cell'
+              }`}
+            >
+              <Music2 className="h-3.5 w-3.5" />
+              Theo mẫu nhịp
+            </button>
+          </div>
+        </section>
+      )}
+
+      {drillMode === 'follow' && hasFollowData ? (
+        <section className="space-y-4 rounded-2xl border border-border-warm bg-card p-5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-extrabold tracking-wide uppercase text-ink">
+                2. Rải theo bản thu (Follow Along 6 dây)
+              </h2>
+              <p className="mt-0.5 text-xs text-ink-muted">
+                Chọn đoạn nhạc muốn tập lặp bên dưới, hạ tốc độ xuống 50%–75% rồi đánh theo các dây
+                đang trượt vào vạch đánh.
+              </p>
+            </div>
+          </div>
+
+          {/* Chọn nhanh đoạn lặp (Intro / Verse / Chorus...) */}
+          {songSections.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setFollowLoopRange(null)}
+                className={`cursor-pointer rounded-lg border px-2.5 py-1 font-semibold transition ${
+                  followLoopRange === null
+                    ? 'border-teal-brand bg-teal-brand text-white'
+                    : 'border-border-warm bg-white text-ink hover:border-teal-brand/60'
+                }`}
+              >
+                Cả bài
+              </button>
+              {songSections.map((seg) => {
+                const isSelected =
+                  followLoopRange !== null &&
+                  followLoopRange.startBar === seg.startBar &&
+                  followLoopRange.endBar === seg.endBar;
+                return (
+                  <button
+                    key={seg.id}
+                    type="button"
+                    onClick={() =>
+                      setFollowLoopRange({ startBar: seg.startBar, endBar: seg.endBar })
+                    }
+                    className={`cursor-pointer rounded-lg border px-2.5 py-1 font-semibold transition ${
+                      isSelected
+                        ? 'border-teal-brand bg-teal-brand text-white'
+                        : 'border-border-warm bg-white text-ink hover:border-teal-brand/60'
+                    }`}
+                  >
+                    {seg.label} (Ô {seg.startBar + 1}–{seg.endBar + 1})
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <RightHandHighway
+            bars={coloredBars}
+            rightHandEvents={song.rightHandEvents}
+            tabNotes={song.tabNotes}
+            tabSource={song.tabSource}
+            capo={capo}
+            loopRange={followLoopRange}
+            guitarTone={guitarTone}
+            volume={volume}
+            practiceAudioUrl={guitarAudioUrl || originalAudioUrl}
+            practiceAudioLabel={guitarAudioUrl ? 'Tiếng Guitar gốc' : 'Bản thu gốc'}
+          />
+        </section>
+      ) : (
+        <>
       {/* Chọn mẫu tay phải đúng điệu của bài */}
       <section className="space-y-4 rounded-2xl border border-border-warm bg-card p-5 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -214,37 +367,104 @@ export function RightHandDrillStage({
           )}
         </div>
 
-        {/* Các mẫu rải/quạt của đúng điệu bài hát */}
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-          {stylePatterns.map((pat) => {
-            const isChosen = pat.id === activePattern.id;
-            const badge = ENERGY_BADGE[pat.energy];
-            return (
-              <button
-                key={pat.id}
-                type="button"
-                onClick={() => setSelectedPatternId(pat.id)}
-                className={`cursor-pointer rounded-xl border p-3.5 text-left transition ${
-                  isChosen
-                    ? 'border-teal-brand bg-teal-soft/55 shadow-xs'
-                    : 'border-border-warm bg-cell/50 hover:border-teal-brand/50 hover:bg-white'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-xs font-extrabold text-ink">{pat.name}</span>
-                  <span
-                    className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${badge.cls}`}
+        {/* 0. Các kiểu đệm chuẩn khớp theo cao trào & nhịp của bài (Mẫu A / B / C) */}
+        {discoveredPatternsList.length > 0 && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wide text-emerald-700">
+              <span>Cách đệm chuẩn theo bài (Mẫu A / B / C)</span>
+              <span className="font-medium normal-case text-ink-muted">
+                Khớp theo cao trào từng đoạn · đủ nốt, chắc phách 1
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {discoveredPatternsList.map(({ dp, corePattern, fullPattern }) => {
+                const isCoreChosen = corePattern.id === activePattern.id;
+                const isFullChosen = fullPattern.id === activePattern.id;
+                const isChosen = isCoreChosen || isFullChosen;
+                return (
+                  <div
+                    key={dp.id}
+                    className={`rounded-xl border p-3.5 text-left transition ${
+                      isChosen
+                        ? 'border-emerald-500 bg-emerald-50/60 shadow-xs ring-1 ring-emerald-400/30'
+                        : 'border-emerald-300/60 bg-emerald-50/20 hover:border-emerald-400'
+                    }`}
                   >
-                    {badge.label}
-                  </span>
-                </div>
-                <p className="mt-1.5 text-[11px] leading-relaxed text-ink-muted">
-                  {pat.description}
-                </p>
-              </button>
-            );
-          })}
-        </div>
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-extrabold text-ink">
+                        Mẫu {dp.id} · {dp.name}
+                      </span>
+                      <span className="shrink-0 rounded-full border border-emerald-300 bg-white px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                        {dp.coveragePct}%
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-ink-muted">{fullPattern.description}</p>
+                    <div className="mt-2.5 flex items-center gap-1.5 text-[11px] font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPatternId(fullPattern.id)}
+                        className={`cursor-pointer rounded-lg px-2.5 py-1 transition ${
+                          isFullChosen
+                            ? 'bg-emerald-600 text-white'
+                            : 'border border-border-warm bg-white text-ink hover:bg-cell'
+                        }`}
+                      >
+                        Bản đầy đủ
+                      </button>
+                      {dp.variationCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPatternId(corePattern.id)}
+                          className={`cursor-pointer rounded-lg px-2.5 py-1 transition ${
+                            isCoreChosen
+                              ? 'bg-emerald-600 text-white'
+                              : 'border border-border-warm bg-white text-ink hover:bg-cell'
+                          }`}
+                        >
+                          Bản rút gọn (dễ)
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Chỉ hiển thị mẫu điệu cơ bản khi bài cũ/demo chưa có dữ liệu bóc từ bản thu */}
+        {!hasRealSongPatterns && (
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            {stylePatterns.map((pat) => {
+              const isChosen = pat.id === activePattern.id;
+              const badge = ENERGY_BADGE[pat.energy];
+              return (
+                <button
+                  key={pat.id}
+                  type="button"
+                  onClick={() => setSelectedPatternId(pat.id)}
+                  className={`cursor-pointer rounded-xl border p-3.5 text-left transition ${
+                    isChosen
+                      ? 'border-teal-brand bg-teal-soft/55 shadow-xs'
+                      : 'border-border-warm bg-cell/50 hover:border-teal-brand/50 hover:bg-white'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="text-xs font-extrabold text-ink">{pat.name}</span>
+                    <span
+                      className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${badge.cls}`}
+                    >
+                      {badge.label}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-ink-muted">
+                    {pat.description}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Chọn chế độ tay trái: Giữ 1 hợp âm cố định hoặc Đánh vòng 4 ô của bài */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-warm pt-4">
@@ -410,6 +630,8 @@ export function RightHandDrillStage({
           </div>
         </div>
       </section>
+        </>
+      )}
 
       <div className="flex justify-end">
         <button

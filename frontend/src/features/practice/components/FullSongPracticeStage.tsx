@@ -10,7 +10,7 @@ import {
   type ColoredBar,
   type LoopRange,
 } from '@/features/chord-harmony';
-import { CompactPatternStrip, resolvePatternForBar } from '@/features/rhythm-variations';
+import { CompactPatternStrip, resolvePatternForSongBar } from '@/features/rhythm-variations';
 import {
   guitarAudio,
   GuitarPlaybackScheduler,
@@ -82,7 +82,16 @@ export function FullSongPracticeStage({
     coloredBars[0]?.chords[0]?.displayChord ?? playKey,
   );
   const [activePattern, setActivePattern] = useState<RhythmPattern>(() =>
-    resolvePatternForBar(selectedStyle, coloredBars[0]?.energy ?? 'low', 'auto'),
+    resolvePatternForSongBar({
+      style: selectedStyle,
+      barEnergy: coloredBars[0]?.energy ?? 'low',
+      barIndex: coloredBars[0]?.barIndex,
+      barSection: coloredBars[0]?.section,
+      pickingDiscovery: song.pickingDiscovery,
+      sectionGrooves: song.sectionGrooves,
+      timeSignature: song.timeSignature,
+      preferSongGroove: true,
+    }),
   );
 
   const schedulerRef = useRef<GuitarPlaybackScheduler | null>(null);
@@ -105,7 +114,16 @@ export function FullSongPracticeStage({
     () =>
       coloredBars.map((bar) => ({
         barIndex: bar.barIndex,
-        pattern: resolvePatternForBar(selectedStyle, bar.energy, 'auto'),
+        pattern: resolvePatternForSongBar({
+          style: selectedStyle,
+          barEnergy: bar.energy,
+          barIndex: bar.barIndex,
+          barSection: bar.section,
+          pickingDiscovery: song.pickingDiscovery,
+          sectionGrooves: song.sectionGrooves,
+          timeSignature: song.timeSignature,
+          preferSongGroove: true,
+        }),
         chords: bar.chords.map((evt) => {
           const voicing = getGuitarVoicing(evt.displayChord);
           return {
@@ -116,7 +134,7 @@ export function FullSongPracticeStage({
           };
         }),
       })),
-    [coloredBars, selectedStyle, capo],
+    [coloredBars, selectedStyle, song.pickingDiscovery, song.sectionGrooves, song.timeSignature, capo],
   );
 
   const snapshotRef = useRef<PlaybackStateSnapshot>({
@@ -193,7 +211,14 @@ export function FullSongPracticeStage({
       const currBar = coloredBars.find((b) => nowSec >= b.start && nowSec < b.end);
       if (currBar) {
         setActiveBarIndex(currBar.barIndex);
-        const pat = resolvePatternForBar(selectedStyle, currBar.energy, 'auto');
+        const pat = resolvePatternForSongBar({
+          style: selectedStyle,
+          barEnergy: currBar.energy,
+          barSection: currBar.section,
+          sectionGrooves: song.sectionGrooves,
+          timeSignature: song.timeSignature,
+          preferSongGroove: true,
+        });
         setActivePattern(pat);
 
         const dur = Math.max(0.05, currBar.end - currBar.start);
@@ -215,7 +240,15 @@ export function FullSongPracticeStage({
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isAudioPlaying, coloredBars, loopRange, selectedStyle, song.beatsPerBar]);
+  }, [
+    isAudioPlaying,
+    coloredBars,
+    loopRange,
+    selectedStyle,
+    song.beatsPerBar,
+    song.sectionGrooves,
+    song.timeSignature,
+  ]);
 
   const handleSwitchSource = (next: PlayAlongSource) => {
     if (next === source) return;
