@@ -63,6 +63,7 @@ const SOURCE_LABELS: Record<LyricsSource, string> = {
   youtube: 'YouTube',
   lrclib: 'LRCLIB',
   whisper: 'Whisper AI',
+  aligned: 'AI Căn lời chuẩn',
   custom: 'Tự nhập',
 };
 

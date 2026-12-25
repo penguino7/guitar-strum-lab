@@ -41,7 +41,7 @@ export interface Bar {
   chords: ChordEvent[];
 }
 
-export type LyricsSource = 'youtube' | 'lrclib' | 'whisper' | 'custom';
+export type LyricsSource = 'youtube' | 'lrclib' | 'whisper' | 'aligned' | 'custom';
 
 export interface LyricWord {
   start: number;
