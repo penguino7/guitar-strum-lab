@@ -43,6 +43,78 @@ export interface Bar {
 
 export type LyricsSource = 'youtube' | 'lrclib' | 'whisper' | 'aligned' | 'custom';
 
+export type TabTechnique = 'pluck' | 'pinch' | 'strum-down' | 'strum-up';
+export type RightHandTechnique = 'pluck' | 'pinch' | 'strum-down' | 'strum-up' | 'slap';
+export type TabSource = 'guitar' | 'arrangement';
+
+export interface TabNote {
+  /** Thời điểm gảy nốt (giây) */
+  start: number;
+  /** Thời điểm kết thúc nốt (giây) */
+  end: number;
+  /** Cao độ MIDI chuẩn (vd E2=40, E4=64) */
+  midi: number;
+  /** Số dây đàn (1 = e cao nhất, 6 = E trầm nhất) */
+  string: number;
+  /** Ngăn bấm theo dây chuẩn Capo 0 (0 = dây buông) */
+  fret: number;
+  /** Lực gảy (0..1) */
+  velocity: number;
+  /** Đỉnh onset gốc từ mạng Basic Pitch (nếu có) */
+  onsetStrength?: number | null;
+  /** Chỉ số ô nhịp chứa nốt này */
+  barIndex: number;
+  /** Kỹ thuật tay phải suy luận */
+  technique: TabTechnique;
+}
+
+export interface SectionGroove {
+  section: SectionType;
+  label: string;
+  barCount: number;
+  steps: StrumAction[];
+  confidence: number;
+}
+
+export interface RightHandEvent {
+  start: number;
+  end: number;
+  barIndex: number;
+  technique: RightHandTechnique;
+  strings: number[];
+  frets: number[];
+  velocity: number;
+  /** Độ tin cậy tổng hợp (0..1) từ CQT ΔE + Basic Pitch onset + lực đánh */
+  confidence?: number;
+}
+
+export interface DiscoveredPattern {
+  id: string;
+  name: string;
+  coveragePct: number;
+  barIndices: number[];
+  exampleBarIndex: number;
+  commonSections: string[];
+  coreSteps: StrumAction[];
+  variationSteps: StrumAction[];
+  fullSteps: StrumAction[];
+  stepFrequencies: number[];
+  variationCount: number;
+  avgSimilarity: number;
+  /** Tổ hợp dây thật (1..6) tại từng bước của ô đại diện (giữ nguyên dây bass khi móc đôi) */
+  stepStrings?: number[][];
+  /** 2–3 ô nhịp biến thể thực tế trong cùng nhóm */
+  variantBarIndices?: number[];
+}
+
+export interface PickingDiscovery {
+  patterns: DiscoveredPattern[];
+  freeBarIndices: number[];
+  freePct: number;
+  barPatternMap: Record<string, string>;
+  gridSteps: number;
+}
+
 export interface LyricWord {
   start: number;
   end: number;
@@ -87,10 +159,21 @@ export interface SongAnalysis {
   /** Lời bài hát đồng bộ theo thời gian (YouTube / LRCLIB / Custom) */
   lyrics?: LyricLine[];
   lyricsSource?: LyricsSource | null;
+  /** Danh sách nốt tab 6 dây bóc từ track guitar.mp3 (Basic Pitch + Viterbi) */
+  tabNotes?: TabNote[];
+  /** Nguồn bóc tab: 'guitar' (tiếng đàn guitar thật) hoặc 'arrangement' (chuyển soạn từ Piano/nhạc nền) */
+  tabSource?: TabSource | null;
+  /** Mẫu tay phải thực tế ổn định theo từng đoạn nhạc (Section Groove Folding + HPSS trên guitar.mp3) */
+  sectionGrooves?: SectionGroove[];
+  /** Chuỗi động tác tay phải theo từng thời điểm (kèm đập chát slap) cho chế độ Rải theo bản thu 6 dây */
+  rightHandEvents?: RightHandEvent[];
+  /** Kết quả tự khai phá 1–3 kiểu rải/quạt đặc trưng của bài (DTW + SSM + K-Medoids) */
+  pickingDiscovery?: PickingDiscovery | null;
   audioUrls?: {
     original?: string;
     vocals?: string;
     accompaniment?: string;
+    guitar?: string;
   };
   analyzedAt?: string;
   processingSeconds?: number;
@@ -124,6 +207,7 @@ export interface AiCapabilities {
   deviceName: string;
   demucsAvailable: boolean;
   whisperAvailable: boolean;
+  basicPitchAvailable?: boolean;
 }
 
 /**
@@ -146,7 +230,7 @@ export interface GuitarVoicing {
  * - 'B': gảy dây bass       | '1'|'2'|'3': gảy dây tương ứng
  * - 'P': chập 3 dây dưới    | '-': ngân / nghỉ
  */
-export type StrumAction = 'D' | 'd' | 'U' | 'X' | 'B' | '3' | '2' | '1' | 'P' | '-';
+export type StrumAction = 'D' | 'd' | 'U' | 'X' | 'B' | '4' | '3' | '2' | '1' | 'P' | '-';
 
 export interface RhythmPattern {
   id: string;
@@ -157,4 +241,6 @@ export interface RhythmPattern {
   description: string;
   /** Mảng bước nhịp (16 bước cho 4/4, 12 bước cho 6/8 hoặc 3/4) */
   steps: StrumAction[];
+  /** Tổ hợp dây thật (1..6) theo từng bước nếu là mẫu bóc từ bản thu */
+  stepStrings?: number[][];
 }

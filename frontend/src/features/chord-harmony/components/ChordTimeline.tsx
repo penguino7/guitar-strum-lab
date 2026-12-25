@@ -1,27 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlignLeft,
   Anchor,
   ArrowDownToLine,
   ChevronLeft,
   ChevronRight,
+  Guitar,
   LayoutGrid,
   Loader2,
   Music2,
   Repeat,
   Search,
 } from 'lucide-react';
-import type { LyricLine, LyricsSource } from '@/types/song';
+import type { LyricLine, LyricsSource, RightHandEvent, TabNote, TabSource } from '@/types/song';
+import type { GuitarTone } from '@/features/guitar-player';
 import type { ColoredBar } from '../engine/harmonyEngine';
 import { getGuitarVoicing } from '../engine/voicings';
 import { ChordDiagram } from './ChordDiagram';
+import { GuitarTabView } from './GuitarTabView';
+import { RightHandHighway } from './RightHandHighway';
 
 export interface LoopRange {
   startBar: number;
   endBar: number; // inclusive
 }
 
-type TimelineViewMode = 'grid' | 'lyrics';
+type TimelineViewMode = 'grid' | 'lyrics' | 'tab' | 'follow';
 
 interface TimedChord {
   time: number;
@@ -47,11 +52,22 @@ interface ChordTimelineProps {
   barsPerSegment: number;
   lyrics?: LyricLine[];
   lyricsSource?: LyricsSource | null;
+  tabNotes?: TabNote[];
+  tabSource?: TabSource | null;
+  rightHandEvents?: RightHandEvent[];
+  practiceAudioUrl?: string;
+  practiceAudioLabel?: string;
+  capo?: number;
+  guitarTone?: GuitarTone;
+  volume?: number;
+  isAiEnhancing?: boolean;
   canManageLyrics?: boolean;
   isFetchingLyrics?: boolean;
   lyricsError?: string | null;
   onSelectChord: (symbol: string, colorNote?: string) => void;
   onSeekBar?: (barIndex: number) => void;
+  onSeekTime?: (sec: number) => void;
+  onRequestAiEnhance?: () => void;
   onChangeLoopRange: (range: LoopRange | null) => void;
   onChangeBarsPerSegment: (size: number) => void;
   onFetchLyrics?: (options?: { query?: string; source?: 'auto' | 'youtube' | 'lrclib' }) => void;
@@ -130,11 +146,22 @@ export function ChordTimeline({
   barsPerSegment,
   lyrics = [],
   lyricsSource = null,
+  tabNotes = [],
+  tabSource = null,
+  rightHandEvents = [],
+  practiceAudioUrl,
+  practiceAudioLabel,
+  capo = 0,
+  guitarTone = 'acoustic_guitar_steel',
+  volume = 85,
+  isAiEnhancing = false,
   canManageLyrics = false,
   isFetchingLyrics = false,
   lyricsError = null,
   onSelectChord,
   onSeekBar,
+  onSeekTime,
+  onRequestAiEnhance,
   onChangeLoopRange,
   onChangeBarsPerSegment,
   onFetchLyrics,
@@ -534,7 +561,7 @@ export function ChordTimeline({
               Hợp âm theo phách
             </h2>
 
-            {/* Chuyển kiểu xem Lưới ô nhịp / Lời & Hợp âm */}
+            {/* Chuyển kiểu xem Lưới ô nhịp / Lời & Hợp âm / Tab 6 dây */}
             <div className="inline-flex overflow-hidden rounded-lg border border-border-warm bg-white text-[11px] font-semibold">
               <button
                 type="button"
@@ -555,6 +582,37 @@ export function ChordTimeline({
               >
                 <AlignLeft className="h-3 w-3" />
                 Lời &amp; Hợp âm
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('tab')}
+                className={`cursor-pointer inline-flex items-center gap-1 border-l border-border-warm px-2.5 py-1 transition ${
+                  viewMode === 'tab' ? 'bg-teal-brand text-white' : 'text-ink hover:bg-cell'
+                }`}
+              >
+                <Guitar className="h-3 w-3" />
+                Tab 6 dây
+                {tabNotes.length > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 text-[10px] font-bold ${
+                      viewMode === 'tab'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-teal-soft text-teal-brand'
+                    }`}
+                  >
+                    {tabNotes.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('follow')}
+                className={`cursor-pointer inline-flex items-center gap-1 border-l border-border-warm px-2.5 py-1 transition ${
+                  viewMode === 'follow' ? 'bg-teal-brand text-white' : 'text-ink hover:bg-cell'
+                }`}
+              >
+                <Activity className="h-3 w-3" />
+                Rải theo bản thu
               </button>
             </div>
 
@@ -730,8 +788,47 @@ export function ChordTimeline({
           }}
           className="max-h-[calc(100vh-300px)] min-h-[380px] overflow-y-auto pr-1.5"
         >
-        {/* Chế độ 1: Lưới ô nhịp kèm lời bài hát đã chia tỷ lệ theo từng ô */}
-        {viewMode === 'grid' ? (
+        {/* Chế độ 4: Rải theo bản thu (6 dây chạy ngang 60fps kiểu Follow Along) */}
+        {viewMode === 'follow' ? (
+          <RightHandHighway
+            bars={bars}
+            rightHandEvents={rightHandEvents}
+            tabNotes={tabNotes}
+            tabSource={tabSource}
+            capo={capo}
+            activeTimeSec={activeTimeSec}
+            loopRange={loopRange}
+            guitarTone={guitarTone}
+            volume={volume}
+            practiceAudioUrl={practiceAudioUrl}
+            practiceAudioLabel={practiceAudioLabel}
+            canRunAi={canManageLyrics}
+            isAiEnhancing={isAiEnhancing}
+            onRequestAiEnhance={onRequestAiEnhance}
+            onSeekTime={onSeekTime}
+          />
+        ) : /* Chế độ 3: Tab 6 dây chi tiết (Intro / Đệm tỉa / Solo) */
+        viewMode === 'tab' ? (
+          <GuitarTabView
+            bars={bars}
+            tabNotes={tabNotes}
+            tabSource={tabSource}
+            lyrics={lyrics}
+            capo={capo}
+            activeBarIndex={activeBarIndex}
+            activeTimeSec={activeTimeSec}
+            loopRange={loopRange}
+            guitarTone={guitarTone}
+            volume={volume}
+            canRunAi={canManageLyrics}
+            isAiEnhancing={isAiEnhancing}
+            onRequestAiEnhance={onRequestAiEnhance}
+            onSeekBar={onSeekBar}
+            onSeekTime={onSeekTime}
+            onSelectChord={onSelectChord}
+          />
+        ) : /* Chế độ 1: Lưới ô nhịp kèm lời bài hát đã chia tỷ lệ theo từng ô */
+        viewMode === 'grid' ? (
           <div className="grid grid-cols-1 gap-2.5 pb-[42vh] sm:grid-cols-2 xl:grid-cols-3">
             {bars.map((bar) => {
               const beatSlots = Array.from({ length: beatsPerBar }, (_, i) => i + 1);

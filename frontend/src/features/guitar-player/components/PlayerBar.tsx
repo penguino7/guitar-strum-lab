@@ -12,6 +12,7 @@ interface PlayerBarProps {
   activeBarIndex?: number;
   activeChordSymbol?: string;
   activePatternName?: string;
+  embedded?: boolean;
   onTogglePlay: () => void;
   onChangeBpm: (bpm: number) => void;
   onChangeTone: (tone: GuitarTone) => void;
@@ -36,15 +37,15 @@ export function PlayerBar({
   activeBarIndex,
   activeChordSymbol,
   activePatternName,
+  embedded = false,
   onTogglePlay,
   onChangeBpm,
   onChangeTone,
   onToggleMetronome,
   onChangeVolume,
 }: PlayerBarProps) {
-  return (
-    <section className="rounded-2xl border border-border-warm bg-card p-4 shadow-xs">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+  const content = (
+    <div className="flex flex-wrap items-center justify-between gap-3">
         {/* Nút Play / Stop + Trạng thái đang phát */}
         <div className="flex flex-wrap items-center gap-3">
           <button
@@ -170,6 +171,15 @@ export function PlayerBar({
           </div>
         </div>
       </div>
+  );
+
+  if (embedded) {
+    return content;
+  }
+
+  return (
+    <section className="rounded-2xl border border-border-warm bg-card p-4 shadow-xs">
+      {content}
     </section>
   );
 }

@@ -61,7 +61,12 @@ export async function startUploadAnalysis(
 
 export async function startAiEnhanceSong(
   videoId: string,
-  options?: { runDemucs?: boolean; runWhisper?: boolean; forceSeparate?: boolean },
+  options?: {
+    runDemucs?: boolean;
+    runWhisper?: boolean;
+    runTab?: boolean;
+    forceSeparate?: boolean;
+  },
 ): Promise<AnalysisJobStatus> {
   return apiRequest<AnalysisJobStatus>(
     `/api/v1/analysis/songs/${encodeURIComponent(videoId)}/ai-enhance`,
@@ -71,6 +76,7 @@ export async function startAiEnhanceSong(
       body: JSON.stringify({
         runDemucs: options?.runDemucs ?? true,
         runWhisper: options?.runWhisper ?? true,
+        runTab: options?.runTab ?? true,
         forceSeparate: options?.forceSeparate ?? false,
       }),
     },

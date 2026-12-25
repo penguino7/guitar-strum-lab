@@ -2,6 +2,8 @@ export { ChordDiagram } from './components/ChordDiagram';
 export { ColorLevelPicker } from './components/ColorLevelPicker';
 export { ChordSummaryPanel } from './components/ChordSummaryPanel';
 export { ChordTimeline, type LoopRange } from './components/ChordTimeline';
+export { GuitarTabView } from './components/GuitarTabView';
+export { RightHandHighway } from './components/RightHandHighway';
 
 export {
   buildColoredBars,

@@ -20,6 +20,8 @@ export interface StepDynamicsContext {
   stepIndex: number;
   totalSteps: number;
   beatsPerBar: number;
+  /** Tổ hợp dây thật (1..6) cho cú móc/chập `P` để không làm mất dây bass */
+  strings?: number[];
 }
 
 type StopNoteFn = (time?: number) => void;
@@ -521,17 +523,54 @@ export class GuitarAudioEngine {
       return;
     }
 
-    if (action === '3' || action === '2' || action === '1') {
-      const wantedIdx = action === '3' ? 3 : action === '2' ? 4 : 5;
+    if (action === '4' || action === '3' || action === '2' || action === '1') {
+      const wantedIdx = action === '4' ? 2 : action === '3' ? 3 : action === '2' ? 4 : 5;
       const wantedMidi = midiNotes[wantedIdx];
       const targetIdx = wantedMidi !== null ? wantedIdx : sounding[sounding.length - 1].stringIdx;
       const targetMidi = wantedMidi ?? sounding[sounding.length - 1].midi;
-      const fingerWeight = action === '3' ? 70 : action === '2' ? 80 : 86;
+      const fingerWeight = action === '4' ? 76 : action === '3' ? 70 : action === '2' ? 80 : 86;
       this.triggerStringNote(targetIdx, targetMidi, t0, fingerWeight * accent, noteDuration * 1.15);
       return;
     }
 
     if (action === 'P') {
+      const explicitStrings = dynamics?.strings;
+      if (explicitStrings && explicitStrings.length > 0) {
+        const pickedIndices: number[] = [];
+        const seen = new Set<number>();
+        const sortedDesc = [...explicitStrings].sort((a, b) => b - a);
+        for (const guitarStr of sortedDesc) {
+          let idx = 6 - guitarStr;
+          if (idx < 0 || idx > 5) continue;
+          if (midiNotes[idx] === null) {
+            if (guitarStr >= 4) {
+              idx = 6 - bassString;
+            } else {
+              continue;
+            }
+          }
+          if (midiNotes[idx] !== null && !seen.has(idx)) {
+            seen.add(idx);
+            pickedIndices.push(idx);
+          }
+        }
+        if (pickedIndices.length > 0) {
+          pickedIndices.forEach((stringIdx, i) => {
+            const midi = midiNotes[stringIdx];
+            if (midi === null) return;
+            const isBassIdx = stringIdx <= 2;
+            this.triggerStringNote(
+              stringIdx,
+              midi,
+              t0 + i * 0.006,
+              (isBassIdx ? 90 : 78) * accent,
+              isBassIdx ? noteDuration * 1.35 : noteDuration,
+            );
+          });
+          return;
+        }
+      }
+
       const treble = [3, 4, 5]
         .map((stringIdx) => ({ stringIdx, midi: midiNotes[stringIdx] }))
         .filter((x): x is { stringIdx: number; midi: number } => x.midi !== null);
@@ -578,6 +617,24 @@ export class GuitarAudioEngine {
       const vel = s.stringIdx === bassIdx ? 94 : s.stringIdx >= 4 ? 78 : 84;
       this.triggerStringNote(s.stringIdx, s.midi, now + i * 0.032, vel, 2.4);
     });
+  }
+
+  /**
+   * Gảy 1 nốt đơn chính xác theo dây (1 = e cao nhất .. 6 = E trầm nhất) và cao độ MIDI.
+   * Dùng cho trình nghe mẫu Tab 6 dây & bấm thử từng nốt trên khuông tab.
+   */
+  public playTabNote(
+    stringNum: number,
+    midi: number,
+    time?: number,
+    velocity01 = 0.78,
+    duration = 1.4,
+  ): void {
+    const ctx = this.getContext();
+    const stringIdx = Math.max(0, Math.min(5, 6 - stringNum));
+    const when = time !== undefined ? Math.max(ctx.currentTime, time) : ctx.currentTime + 0.005;
+    const velocity = Math.max(36, Math.min(112, Math.round(velocity01 * 104)));
+    this.triggerStringNote(stringIdx, midi, when, velocity, Math.max(0.25, Math.min(2.2, duration)));
   }
 }
 

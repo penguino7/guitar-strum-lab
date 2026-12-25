@@ -145,8 +145,9 @@ export class GuitarPlaybackScheduler {
         this.audio.stopAll(Math.max(ctx.currentTime, this.nextStepTime));
       }
 
-      // 1. Lên lịch tiếng Guitar kèm ngữ cảnh nhấn nhá theo phách
+      // 1. Lên lịch tiếng Guitar kèm ngữ cảnh nhấn nhá theo phách & tổ hợp dây thật (nếu có)
       const action = bar.pattern.steps[this.currentStepIdx] ?? '-';
+      const stepStrings = bar.pattern.stepStrings?.[this.currentStepIdx];
       if (activeSlot && action !== '-') {
         this.audio.playAction(
           action,
@@ -158,6 +159,7 @@ export class GuitarPlaybackScheduler {
             stepIndex: this.currentStepIdx,
             totalSteps,
             beatsPerBar: snap.beatsPerBar,
+            strings: stepStrings,
           },
         );
       }

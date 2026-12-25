@@ -30,9 +30,20 @@ export function ChordSummaryPanel({
   const voicing = getGuitarVoicing(diagramSymbol);
 
   return (
-    <section className="flex h-full flex-col justify-between gap-5 rounded-2xl border border-border-warm bg-card p-6 shadow-xs">
-      {/* 1. Danh sách chip Hợp âm trong bài */}
+    <section className="flex flex-col justify-between gap-4 rounded-2xl border border-border-warm bg-card p-5 shadow-xs">
+      {/* 1. Sơ đồ bấm tay 6 dây SVG (đặt lên trên để liếc mắt cực nhanh khi đang nhìn lời / tab) */}
       <div>
+        <ChordDiagram
+          voicing={voicing}
+          baseSymbol={activeSummary?.baseSymbol}
+          colorNote={selectedColorNote}
+          capo={capo}
+          onPreviewChord={onPreviewChord ? () => onPreviewChord(diagramSymbol) : undefined}
+        />
+      </div>
+
+      {/* 2. Danh sách chip Hợp âm trong bài */}
+      <div className="border-t border-border-warm pt-4">
         <h2 className="text-sm font-extrabold tracking-wide uppercase text-ink">
           Hợp âm trong bài
         </h2>
@@ -40,7 +51,7 @@ export function ChordSummaryPanel({
           Bậc theo tông; viền đứt = hợp âm ngoài tông. Bấm vào chip để xem thế bấm tay.
         </p>
 
-        <div className="mt-3.5 flex flex-wrap gap-2">
+        <div className="mt-3 flex flex-wrap gap-2">
           {chords.map((item) => {
             const isSelected = item.symbol === diagramSymbol;
             return (
@@ -66,20 +77,9 @@ export function ChordSummaryPanel({
         </div>
       </div>
 
-      {/* 2. Bộ chọn 4 mức Hợp âm màu */}
+      {/* 3. Bộ chọn 4 mức Hợp âm màu */}
       <div className="border-t border-border-warm pt-4">
         <ColorLevelPicker value={colorLevel} onChange={onChangeColorLevel} />
-      </div>
-
-      {/* 3. Sơ đồ bấm tay 6 dây SVG */}
-      <div className="border-t border-border-warm pt-4">
-        <ChordDiagram
-          voicing={voicing}
-          baseSymbol={activeSummary?.baseSymbol}
-          colorNote={selectedColorNote}
-          capo={capo}
-          onPreviewChord={onPreviewChord ? () => onPreviewChord(diagramSymbol) : undefined}
-        />
       </div>
     </section>
   );
