@@ -13,3 +13,6 @@ pytest>=8.3.0
 demucs>=4.0.1
 faster-whisper>=1.1.0
 stable-ts>=2.18.0
+onnxruntime>=1.18.0
+# Cài không kéo TensorFlow: pip install --no-deps basic-pitch
+basic-pitch>=0.4.0

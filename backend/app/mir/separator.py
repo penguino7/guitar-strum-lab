@@ -19,16 +19,18 @@ ProgressCallback = Callable[[int, str], None]
 class SeparationResult:
     vocals_path: Path
     accompaniment_path: Path
-    device_used: str
-    model_name: str
+    guitar_path: Path | None = None
+    device_used: str = "CPU"
+    model_name: str = "htdemucs_6s"
 
 
 def get_ai_capabilities() -> dict[str, object]:
-    """Kiểm tra trạng thái GPU CUDA, Demucs và faster-whisper trên máy hiện tại."""
+    """Kiểm tra trạng thái GPU CUDA, Demucs 6-stem, faster-whisper và Basic Pitch ONNX trên máy hiện tại."""
     cuda_available = False
     device_name = "CPU"
     demucs_available = False
     whisper_available = False
+    basic_pitch_available = False
 
     try:
         import torch
@@ -54,11 +56,24 @@ def get_ai_capabilities() -> dict[str, object]:
     except Exception:
         pass
 
+    try:
+        import importlib.util
+        import onnxruntime  # noqa: F401
+
+        spec = importlib.util.find_spec("basic_pitch")
+        if spec and spec.submodule_search_locations:
+            pkg_dir = Path(next(iter(spec.submodule_search_locations)))
+            onnx_model = pkg_dir / "saved_models" / "icassp_2022" / "nmp.onnx"
+            basic_pitch_available = onnx_model.is_file()
+    except Exception:
+        pass
+
     return {
         "cudaAvailable": cuda_available,
         "deviceName": device_name,
         "demucsAvailable": demucs_available,
         "whisperAvailable": whisper_available,
+        "basicPitchAvailable": basic_pitch_available,
     }
 
 
@@ -122,15 +137,16 @@ def separate_vocals_and_accompaniment(
     audio_path: Path,
     output_dir: Path,
     *,
-    model_name: str = "htdemucs",
+    model_name: str = "htdemucs_6s",
     segment_seconds: int = 7,
     force: bool = False,
     on_progress: ProgressCallback | None = None,
 ) -> SeparationResult:
     """
-    Tách bài nhạc thành 2 đường tiếng:
-    - vocals.mp3 (chỉ giọng hát)
-    - no_vocals.mp3 (chỉ nền nhạc cụ / guitar, sạch giọng hát)
+    Tách bài nhạc bằng Demucs 6-stem (`htdemucs_6s`) thành các đường tiếng độc lập:
+    - vocals.mp3 (chỉ giọng hát — dùng cho Forced Alignment & nghe tập hát)
+    - no_vocals.mp3 (chỉ nhạc nền không lời — dùng cho MIR nhận hợp âm sạch)
+    - guitar.mp3 (chỉ riêng tiếng Guitar — dùng cho Basic Pitch bóc tab 6 dây & nghe tập đàn)
 
     Chạy bằng PyTorch CUDA trên GPU (vd GTX 1650 4GB với segment=7 để không tràn VRAM),
     tự động giải phóng sạch VRAM ngay sau khi tách xong.
@@ -138,6 +154,8 @@ def separate_vocals_and_accompaniment(
     output_dir.mkdir(parents=True, exist_ok=True)
     vocals_mp3 = output_dir / "vocals.mp3"
     accompaniment_mp3 = output_dir / "no_vocals.mp3"
+    guitar_mp3 = output_dir / "guitar.mp3"
+    expects_guitar = model_name == "htdemucs_6s"
 
     import torch
     from demucs.apply import apply_model
@@ -147,18 +165,24 @@ def separate_vocals_and_accompaniment(
     device = "cuda" if use_cuda else "cpu"
     device_label = str(torch.cuda.get_device_name(0)) if use_cuda else "CPU"
 
-    if not force and _nonempty(vocals_mp3) and _nonempty(accompaniment_mp3):
+    has_required_cache = (
+        _nonempty(vocals_mp3)
+        and _nonempty(accompaniment_mp3)
+        and (not expects_guitar or _nonempty(guitar_mp3))
+    )
+    if not force and has_required_cache:
         if on_progress:
-            on_progress(35, f"Đã dùng lại track tách giọng từ cache ({device_label})...")
+            on_progress(35, f"Đã dùng lại track tách giọng & guitar từ cache ({device_label})...")
         return SeparationResult(
             vocals_path=vocals_mp3,
             accompaniment_path=accompaniment_mp3,
+            guitar_path=guitar_mp3 if _nonempty(guitar_mp3) else None,
             device_used=device_label,
             model_name=model_name,
         )
 
     if on_progress:
-        on_progress(15, f"Đang nạp model Demucs ({model_name}) lên {device_label}...")
+        on_progress(14, f"Đang nạp model Demucs 6-stem ({model_name}) lên {device_label}...")
 
     model = None
     wav_tensor = None
@@ -185,7 +209,7 @@ def separate_vocals_and_accompaniment(
             wav_norm = (wav_tensor - ref_mean) / ref_std
 
             if on_progress:
-                on_progress(24, f"Đang tách giọng hát & nhạc nền bằng {device_label} (Demucs)...")
+                on_progress(22, f"Đang tách giọng hát, nhạc nền & tiếng Guitar bằng {device_label} ({model_name})...")
 
             with torch.inference_mode():
                 sources = apply_model(
@@ -201,15 +225,29 @@ def separate_vocals_and_accompaniment(
 
             sources = sources * ref_std + ref_mean
             # sources shape: (1, num_sources, 2, samples)
-            vocals_idx = list(model.sources).index("vocals")
+            source_names = list(model.sources)
+            vocals_idx = source_names.index("vocals")
             vocals_t = sources[0, vocals_idx].cpu().numpy()
             accompaniment_t = (sources[0].sum(dim=0) - sources[0, vocals_idx]).cpu().numpy()
 
             vocals_np = np.clip(vocals_t.T, -0.99, 0.99)
             accompaniment_np = np.clip(accompaniment_t.T, -0.99, 0.99)
 
-            if on_progress:
-                on_progress(42, "Đang lưu file vocals.mp3 và no_vocals.mp3...")
+            saved_guitar_path: Path | None = None
+            if "guitar" in source_names:
+                guitar_idx = source_names.index("guitar")
+                guitar_t = sources[0, guitar_idx].cpu().numpy()
+                guitar_np = np.clip(guitar_t.T, -0.99, 0.99)
+
+                if on_progress:
+                    on_progress(40, "Đang lưu file vocals.mp3, no_vocals.mp3 và guitar.mp3...")
+
+                guitar_wav = work_dir / "guitar.wav"
+                sf.write(str(guitar_wav), guitar_np, sr, subtype="PCM_16")
+                _encode_wav_to_mp3(guitar_wav, guitar_mp3)
+                saved_guitar_path = guitar_mp3
+            elif on_progress:
+                on_progress(40, "Đang lưu file vocals.mp3 và no_vocals.mp3...")
 
             vocals_wav = work_dir / "vocals.wav"
             accomp_wav = work_dir / "no_vocals.wav"
@@ -222,11 +260,12 @@ def separate_vocals_and_accompaniment(
         return SeparationResult(
             vocals_path=vocals_mp3,
             accompaniment_path=accompaniment_mp3,
+            guitar_path=saved_guitar_path,
             device_used=device_label,
             model_name=model_name,
         )
     finally:
-        # Giải phóng sạch VRAM 4GB của GTX 1650 trước khi chạy Whisper
+        # Giải phóng sạch VRAM 4GB của GTX 1650 trước khi chạy các bước AI tiếp theo
         del model
         del wav_tensor
         del sources
