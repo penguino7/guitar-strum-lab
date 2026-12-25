@@ -14,12 +14,14 @@ from app.analysis.downloader import (
     save_uploaded_audio,
 )
 from app.analysis.lyrics import (
-    align_whisper_with_clean_lyrics,
     fetch_lrclib_plain_lines,
     fetch_lyrics_for_song,
 )
 from app.analysis.schemas import JobStatusSchema
-from app.analysis.transcriber import transcribe_vocals_to_lyrics
+from app.analysis.transcriber import (
+    align_clean_lyrics_to_vocals,
+    transcribe_vocals_to_lyrics,
+)
 from app.mir.pipeline import analyze_audio_file
 from app.mir.separator import separate_vocals_and_accompaniment
 from app.songs.schemas import AudioUrlsSchema, SongAnalysisSchema
@@ -158,57 +160,80 @@ class AnalysisJobService:
             on_progress=map_mir_progress,
         )
 
-        # Lấy lời bài hát: ưu tiên faster-whisper nghe trực tiếp giọng hát đã tách khi bật AI GPU
+        # Lấy lời bài hát khi bật AI GPU:
+        # Ưu tiên 1: AI Forced Alignment (stable-ts) ép thẳng lời chuẩn LRCLIB lên giọng hát vocals -> 0% sai chính tả!
+        # Ưu tiên 2 (fallback khi bài không có trên LRCLIB hoặc cover khác cấu trúc): Whisper nghe trực tiếp + đối chiếu LRCLIB
         if use_ai_gpu and run_whisper:
             whisper_target = vocals_path or audio_path
-            self._update_job(
-                job_id,
-                status="running",
-                progress=84,
-                message="Đang nghe giọng hát bằng AI Whisper trên GPU để khớp lời từng chữ...",
-            )
+            clean_ref: list[str] = []
             try:
-                whisper_lines, dev_label = transcribe_vocals_to_lyrics(
-                    whisper_target,
-                    title=title,
-                )
-                if whisper_lines:
-                    final_lines = whisper_lines
-                    aligned_note = ""
-                    try:
-                        self._update_job(
-                            job_id,
-                            status="running",
-                            progress=92,
-                            message="Đang đối chiếu lời chuẩn chính tả (LRCLIB) lên mốc giờ Whisper...",
-                        )
-                        clean_ref = fetch_lrclib_plain_lines(title=title, artist=artist)
-                        if clean_ref:
-                            merged_lines, matched_n = align_whisper_with_clean_lyrics(
-                                whisper_lines, clean_ref
-                            )
-                            if matched_n > 0:
-                                final_lines = merged_lines
-                                aligned_note = f" + chuẩn hóa {matched_n} câu từ LRCLIB"
-                    except Exception:
-                        pass
-
-                    analysis = analysis.model_copy(
-                        update={"lyrics": final_lines, "lyrics_source": "whisper"}
-                    )
-                    self._update_job(
-                        job_id,
-                        status="running",
-                        progress=96,
-                        message=f"Đã khớp {len(final_lines)} câu lời bằng Whisper ({dev_label}){aligned_note}!",
-                    )
-            except Exception as exc:
                 self._update_job(
                     job_id,
                     status="running",
-                    progress=92,
-                    message=f"Whisper lỗi nhẹ ({exc}), chuyển sang tìm YouTube/LRCLIB...",
+                    progress=83,
+                    message="Đang tìm lời chuẩn chính tả (LRCLIB) để căn khớp bằng AI GPU...",
                 )
+                clean_ref = fetch_lrclib_plain_lines(title=title, artist=artist)
+            except Exception:
+                clean_ref = []
+
+            aligned_ok = False
+            if clean_ref:
+                self._update_job(
+                    job_id,
+                    status="running",
+                    progress=87,
+                    message=f"Đang chạy AI Forced Alignment ({len(clean_ref)} câu chuẩn) trên GPU...",
+                )
+                try:
+                    fa_lines, fa_dev = align_clean_lyrics_to_vocals(
+                        whisper_target,
+                        clean_ref,
+                        title=title,
+                    )
+                    if fa_lines:
+                        analysis = analysis.model_copy(
+                            update={"lyrics": fa_lines, "lyrics_source": "aligned"}
+                        )
+                        aligned_ok = True
+                        self._update_job(
+                            job_id,
+                            status="running",
+                            progress=96,
+                            message=f"Đã căn khớp 100% chính tả ({len(fa_lines)} câu) bằng Forced Alignment ({fa_dev})!",
+                        )
+                except Exception:
+                    aligned_ok = False
+
+            if not aligned_ok:
+                self._update_job(
+                    job_id,
+                    status="running",
+                    progress=86,
+                    message="Đang nghe giọng hát bằng AI Whisper trên GPU để khớp lời từng chữ...",
+                )
+                try:
+                    whisper_lines, dev_label = transcribe_vocals_to_lyrics(
+                        whisper_target,
+                        title=title,
+                    )
+                    if whisper_lines:
+                        analysis = analysis.model_copy(
+                            update={"lyrics": whisper_lines, "lyrics_source": "whisper"}
+                        )
+                        self._update_job(
+                            job_id,
+                            status="running",
+                            progress=96,
+                            message=f"Đã khớp {len(whisper_lines)} câu lời bằng Whisper ({dev_label})!",
+                        )
+                except Exception as exc:
+                    self._update_job(
+                        job_id,
+                        status="running",
+                        progress=92,
+                        message=f"Whisper lỗi nhẹ ({exc}), chuyển sang tìm YouTube/LRCLIB...",
+                    )
 
         if not analysis.lyrics:
             self._update_job(

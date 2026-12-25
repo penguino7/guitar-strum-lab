@@ -22,7 +22,7 @@ class CamelModel(BaseModel):
 TimeSignature = Literal["4/4", "3/4", "6/8"]
 EnergyLevel = Literal["low", "medium", "high"]
 SectionType = Literal["intro", "verse", "pre-chorus", "chorus", "bridge", "outro"]
-LyricsSource = Literal["youtube", "lrclib", "whisper", "custom"]
+LyricsSource = Literal["youtube", "lrclib", "whisper", "aligned", "custom"]
 RhythmStyle = Literal[
     "ballad",
     "funk",

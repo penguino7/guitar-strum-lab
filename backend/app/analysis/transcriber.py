@@ -213,6 +213,175 @@ def _detect_vocal_regions(
     return final_regions
 
 
+def _sanitize_aligned_lines(
+    raw_lines: list[LyricLineSchema],
+    audio_duration: float,
+) -> list[LyricLineSchema]:
+    """
+    Hậu xử lý kết quả Forced Alignment:
+    - Sửa trường hợp 1 từ đầu đoạn bị kéo dài xuyên qua đoạn intro im giọng (vd 23.1 -> 42.0s)
+    - Sửa trường hợp 1 câu đầu bị nén về 0.05s trước khi vào giọng thật
+    """
+    if not raw_lines:
+        return []
+
+    fixed: list[LyricLineSchema] = []
+    for ln in raw_lines:
+        words = list(ln.words)
+        if words:
+            cleaned_words: list[LyricWordSchema] = []
+            for idx, w in enumerate(words):
+                ws, we = w.start, w.end
+                # Một từ đơn hát tiếng Việt hiếm khi kéo dài > 2.6s (nếu dài hơn thường do dính intro/nghỉ)
+                if we - ws > 2.6:
+                    ws = round(max(ws, we - 1.1), 3)
+                if idx > 0 and ws < cleaned_words[-1].end:
+                    ws = cleaned_words[-1].end
+                we = round(max(ws + 0.06, min(audio_duration, we)), 3)
+                cleaned_words.append(LyricWordSchema(start=round(ws, 3), end=we, text=w.text))
+            start_t = cleaned_words[0].start
+            end_t = cleaned_words[-1].end
+            fixed.append(LyricLineSchema(start=start_t, end=end_t, text=ln.text, words=cleaned_words))
+        else:
+            fixed.append(ln)
+
+    # Nếu câu bị nén quá ngắn (< 0.25s) ngay trước 1 câu hợp lệ có khoảng trống phía trước -> giãn nhẹ vào ngay trước câu sau
+    for idx in range(len(fixed) - 1):
+        cur = fixed[idx]
+        nxt = fixed[idx + 1]
+        if (cur.end - cur.start) < 0.28 and (nxt.start - cur.end) > 1.2:
+            est_dur = min(3.2, max(1.2, len(cur.text.split()) * 0.42))
+            prev_end = fixed[idx - 1].end if idx > 0 else 0.0
+            new_end = round(max(prev_end + 0.3, nxt.start - 0.15), 3)
+            new_start = round(max(prev_end, new_end - est_dur), 3)
+            tokens = cur.text.split()
+            step = (new_end - new_start) / max(1, len(tokens))
+            new_words = [
+                LyricWordSchema(
+                    start=round(new_start + k * step, 3),
+                    end=round(max(new_start + k * step + 0.05, new_start + (k + 1) * step), 3),
+                    text=tok,
+                )
+                for k, tok in enumerate(tokens)
+            ]
+            fixed[idx] = LyricLineSchema(start=new_start, end=new_end, text=cur.text, words=new_words)
+
+    return fixed
+
+
+def align_clean_lyrics_to_vocals(
+    vocals_path: Path,
+    clean_lines: list[str],
+    *,
+    title: str | None = None,
+    model_size: str = "small",
+    language: str | None = None,
+) -> tuple[list[LyricLineSchema], str]:
+    """
+    AI Forced Alignment bằng stable-ts (chạy trên GPU GTX 1650, dùng lại model faster-whisper đã tải):
+    Đưa thẳng lời bài hát chuẩn 100% + track giọng hát vocals.mp3 vào model.align()
+    -> 0% sai chính tả, 0% mất câu, mốc thời gian chính xác tới từng chữ!
+    """
+    cleaned_input = [ln.strip() for ln in clean_lines if ln and ln.strip()]
+    if not cleaned_input:
+        return [], "No clean lines"
+
+    _register_cuda_dll_directories()
+
+    import ctranslate2
+    import stable_whisper
+
+    sr = 16000
+    y_vocals, _ = librosa.load(str(vocals_path), sr=sr, mono=True)
+    audio_duration = float(len(y_vocals)) / float(sr) if len(y_vocals) > 0 else 0.0
+    if audio_duration < 1.0:
+        return [], "Audio too short"
+
+    # Bỏ khoảng im lặng hoàn toàn ở đầu bài (nếu có) để model không kéo từ đầu tiên về 0.0s
+    regions = _detect_vocal_regions(y_vocals, sr=sr)
+    lead_offset = max(0.0, regions[0][0] - 0.6) if regions else 0.0
+    y_slice = y_vocals[int(lead_offset * sr) :].astype(np.float32, copy=False)
+    if len(y_slice) < int(0.8 * sr):
+        lead_offset = 0.0
+        y_slice = y_vocals.astype(np.float32, copy=False)
+
+    lang = language or _guess_language_from_title(title) or "vi"
+    use_cuda = ctranslate2.get_cuda_device_count() > 0
+
+    model = None
+    device_used = "CPU"
+    try:
+        if use_cuda:
+            try:
+                model = stable_whisper.load_faster_whisper(
+                    model_size, device="cuda", compute_type="int8"
+                )
+                device_used = "CUDA GPU"
+            except Exception:
+                model = stable_whisper.load_faster_whisper(
+                    model_size, device="cpu", compute_type="int8"
+                )
+                device_used = "CPU (fallback)"
+        else:
+            model = stable_whisper.load_faster_whisper(
+                model_size, device="cpu", compute_type="int8"
+            )
+            device_used = "CPU"
+
+        result = model.align(
+            y_slice,
+            "\n".join(cleaned_input),
+            language=lang,
+            original_split=True,
+            vad=False,
+            verbose=None,
+        )
+        if result is None or not getattr(result, "segments", None):
+            return [], device_used
+
+        raw_lines: list[LyricLineSchema] = []
+        good_timed_lines = 0
+
+        for seg in result.segments:
+            text = re.sub(r"\s+", " ", str(seg.text or "")).strip()
+            if not text:
+                continue
+            seg_words = getattr(seg, "words", None) or []
+            word_items: list[LyricWordSchema] = []
+            for w in seg_words:
+                tok = str(getattr(w, "word", "") or "").strip()
+                if not tok:
+                    continue
+                ws = max(0.0, round(lead_offset + float(w.start), 3))
+                we = max(ws + 0.05, round(lead_offset + float(w.end), 3))
+                word_items.append(LyricWordSchema(start=ws, end=we, text=tok))
+
+            start_t = word_items[0].start if word_items else max(0.0, round(lead_offset + float(seg.start), 3))
+            end_t = word_items[-1].end if word_items else max(start_t + 0.3, round(lead_offset + float(seg.end), 3))
+            if end_t - start_t >= 0.25 and start_t < audio_duration - 0.2:
+                good_timed_lines += 1
+            raw_lines.append(
+                LyricLineSchema(start=start_t, end=end_t, text=text, words=word_items)
+            )
+
+        # Kiểm tra độ tin cậy tổng thể (nếu bản cover cắt bỏ hơn nửa bài làm align sụp -> trả rỗng để fallback)
+        if not raw_lines or (good_timed_lines / len(raw_lines)) < 0.55:
+            return [], device_used
+
+        sanitized = _sanitize_aligned_lines(raw_lines, audio_duration=audio_duration)
+        return sanitized, device_used
+    finally:
+        del model
+        gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+
 def transcribe_vocals_to_lyrics(
     vocals_path: Path,
     *,

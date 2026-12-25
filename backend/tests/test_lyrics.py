@@ -3,15 +3,18 @@ from __future__ import annotations
 import numpy as np
 
 from app.analysis.lyrics import (
-    align_whisper_with_clean_lyrics,
     clean_song_queries,
     parse_json3,
     parse_lrc,
     parse_vtt,
     shift_lyrics,
 )
-from app.songs.schemas import LyricLineSchema
-from app.analysis.transcriber import _detect_vocal_regions, _split_words_into_lines
+from app.songs.schemas import LyricLineSchema, LyricWordSchema
+from app.analysis.transcriber import (
+    _detect_vocal_regions,
+    _sanitize_aligned_lines,
+    _split_words_into_lines,
+)
 from app.mir.beat_tracker import (
     BeatTrackingResult,
     halve_double_time_if_needed,
@@ -192,82 +195,31 @@ def test_detect_vocal_regions_skips_silent_intro_and_guitar_solo():
     assert 12.4 <= regions[1][0] <= 13.1 and 17.9 <= regions[1][1] <= 18.6
 
 
-def test_align_whisper_with_clean_lyrics_fixes_vietnamese_typos_and_merges_split_lines():
-    whisper_lines = [
-        LyricLineSchema(start=33.8, end=36.5, text="Mùa xuân vừa đến,"),
-        LyricLineSchema(start=37.4, end=40.4, text="hóa về trên những bàn tay"),
-        LyricLineSchema(start=56.1, end=59.4, text="Những nhóm nhàn chớm quên,"),
-        LyricLineSchema(start=109.0, end=113.8, text="Như chưa từng có những phút liều xa"),
-        LyricLineSchema(start=117.6, end=123.0, text="Những con đường anh đi xôi cũng đưa anh về bên"),
-        LyricLineSchema(start=123.0, end=123.7, text="em"),
-        LyricLineSchema(start=124.3, end=129.2, text="Như anh được gióng dây phút đầu tiên"),
+def test_sanitize_aligned_lines_fixes_stretched_intro_word_and_compressed_first_line():
+    raw = [
+        LyricLineSchema(
+            start=23.0,
+            end=23.1,
+            text="Cho tôi đi theo với",
+            words=[LyricWordSchema(start=23.0, end=23.1, text="Cho")],
+        ),
+        LyricLineSchema(
+            start=23.1,
+            end=43.5,
+            text="Tôi đang tìm về",
+            words=[
+                LyricWordSchema(start=23.1, end=41.8, text="Tôi"),
+                LyricWordSchema(start=41.8, end=42.4, text="đang"),
+                LyricWordSchema(start=42.4, end=42.9, text="tìm"),
+                LyricWordSchema(start=42.9, end=43.5, text="về"),
+            ],
+        ),
     ]
-    clean_lines = [
-        "Mùa xuân vừa đến hoa về trên những bàn tay",
-        "Những nhọc nhằn chớm quen",
-        "Như chưa từng có những phút lìa xa",
-        "Những con đường anh đi rồi cũng đưa anh về bên em",
-        "Như anh được sống giây phút đầu tiên",
-    ]
-
-    aligned, matched = align_whisper_with_clean_lyrics(whisper_lines, clean_lines)
-    assert matched == 5
-    assert len(aligned) == 5
-    assert aligned[0].start == 33.8 and aligned[0].end == 40.4
-    assert aligned[0].text == "Mùa xuân vừa đến hoa về trên những bàn tay"
-    # Kiểm tra bảo toàn mốc từng từ (từ "hoa" phải nằm ở nửa sau >= 37.0s, giữ nguyên khoảng nghỉ thở 36.5 -> 37.4s)
-    assert len(aligned[0].words) == 10
-    assert aligned[0].words[4].text == "hoa"
-    assert aligned[0].words[4].start >= 37.0
-    assert aligned[1].text == "Những nhọc nhằn chớm quen"
-    assert aligned[2].text == "Như chưa từng có những phút lìa xa"
-    assert aligned[3].start == 117.6 and aligned[3].end == 123.7
-    assert aligned[3].text == "Những con đường anh đi rồi cũng đưa anh về bên em"
-    assert aligned[4].text == "Như anh được sống giây phút đầu tiên"
-
-
-def test_align_does_not_swallow_complete_line_into_following_two_lines():
-    whisper_lines = [
-        LyricLineSchema(start=56.1, end=59.4, text="Những nhóm nhàn chớm quên,"),
-        LyricLineSchema(start=60.5, end=63.0, text="vẫn trong ngân mặt em,"),
-        LyricLineSchema(start=64.2, end=66.8, text="đang nhìn về anh"),
-    ]
-    clean_lines = [
-        "Những nhọc nhằn chớm quen",
-        "Vẫn trong ngần mắt em đang nhìn về anh",
-    ]
-
-    aligned, matched = align_whisper_with_clean_lyrics(whisper_lines, clean_lines)
-    assert matched == 2
-    assert len(aligned) == 2
-    assert aligned[0].text == "Những nhọc nhằn chớm quen"
-    assert aligned[1].text == "Vẫn trong ngần mắt em đang nhìn về anh"
-
-
-def test_align_repairs_sandwiched_gibberish_and_infills_missing_line():
-    whisper_lines = [
-        LyricLineSchema(start=49.9, end=53.4, text="Tôi quên đi năm tháng"),
-        LyricLineSchema(start=54.3, end=57.8, text="Cần thêm mùi rượu vang"),
-        LyricLineSchema(start=58.7, end=62.4, text="Anh có nghe thấy"),
-        LyricLineSchema(start=63.2, end=64.7, text="những đẻo hoạch tươi ngồi."),
-        LyricLineSchema(start=65.3, end=66.8, text="Ngân vang đâu đây"),
-    ]
-    clean_lines = [
-        "Tôi quên đi năm tháng",
-        "Yêu thương không còn",
-        "Cần thêm mùi rượu vang",
-        "Anh có nghe thấy",
-        "Tiếng réo gọi tâm hồn",
-        "Ngân vang đâu đây",
-    ]
-
-    aligned, _matched = align_whisper_with_clean_lyrics(whisper_lines, clean_lines)
-    texts = [line.text for line in aligned]
-    assert texts == clean_lines
-    # Câu bị điền "Yêu thương không còn" phải nằm gọn giữa 49.9s và 54.3s
-    assert 50.5 <= aligned[1].start < aligned[1].end <= 54.3
-    # Câu kẹp giữa bị nghe sai nặng phải được sửa thành "Tiếng réo gọi tâm hồn" giữ nguyên mốc 63.2..64.7
-    assert aligned[4].start == 63.2 and aligned[4].end == 64.7
+    fixed = _sanitize_aligned_lines(raw, audio_duration=180.0)
+    # Từ "Tôi" không còn bị kéo ngược về 23.1s xuyên qua đoạn intro nữa
+    assert fixed[1].start >= 40.5
+    # Câu đầu tiên bị nén 0.1s phải được giãn lại nằm ngay trước câu 2
+    assert fixed[0].start >= 37.0 and fixed[0].end < fixed[1].start
 
 
 def test_section_labels_are_smoothed_in_four_bar_phrases():

@@ -5,12 +5,12 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 
 from app.analysis.lyrics import (
-    align_whisper_with_clean_lyrics,
     extract_clean_lines_from_text,
     fetch_lyrics_for_song,
     parse_lrc,
     shift_lyrics,
 )
+from app.analysis.transcriber import align_clean_lyrics_to_vocals
 from app.songs.schemas import (
     FetchLyricsRequest,
     SongAnalysisSchema,
@@ -78,24 +78,37 @@ def update_song_lyrics(video_id: str, payload: UpdateLyricsRequest) -> SongAnaly
         if parsed:
             next_lyrics = shift_lyrics(parsed, payload.offset_seconds, from_index=payload.from_index)
             next_source = "custom"
-        elif song.lyrics:
-            # Người dùng dán lời thuần (không cần mốc [mm:ss]) -> tự ghép lên mốc thời gian hiện tại (vd Whisper)
+        else:
+            # Người dùng dán lời thuần (không cần mốc [mm:ss])
             plain_lines = extract_clean_lines_from_text(payload.raw_lrc)
             if not plain_lines:
                 raise HTTPException(status_code=400, detail="Nội dung lời bài hát đang trống.")
-            aligned, matched_n = align_whisper_with_clean_lyrics(song.lyrics, plain_lines)
-            if matched_n == 0:
+
+            # Ưu tiên chạy AI Forced Alignment (stable-ts) trực tiếp lên track vocals.mp3 (hoặc original.mp3)
+            song_dir = song_cache_service.get_song_dir(video_id)
+            align_audio = song_dir / "vocals.mp3"
+            if not align_audio.is_file():
+                align_audio = song_dir / "original.mp3"
+
+            fa_lines = []
+            if align_audio.is_file():
+                try:
+                    fa_lines, _dev = align_clean_lyrics_to_vocals(
+                        align_audio,
+                        plain_lines,
+                        title=song.title,
+                    )
+                except Exception:
+                    fa_lines = []
+
+            if fa_lines:
+                next_lyrics = shift_lyrics(fa_lines, payload.offset_seconds, from_index=payload.from_index)
+                next_source = "aligned"
+            else:
                 raise HTTPException(
                     status_code=400,
-                    detail="Lời thuần bạn dán không khớp với lời đang có. Hãy kiểm tra đúng tên bài hoặc dán định dạng .lrc.",
+                    detail="Không căn được mốc thời gian tự động cho lời thuần này. Hãy tách giọng AI GPU trước hoặc dán lời định dạng .lrc.",
                 )
-            next_lyrics = shift_lyrics(aligned, payload.offset_seconds, from_index=payload.from_index)
-            next_source = song.lyrics_source or "custom"
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail="Bài hát chưa có mốc thời gian từ Whisper. Hãy chạy AI GPU trước hoặc dán lời định dạng .lrc (vd: [00:15.20] Câu hát...).",
-            )
     else:
         next_lyrics = shift_lyrics(song.lyrics, payload.offset_seconds, from_index=payload.from_index)
         next_source = song.lyrics_source

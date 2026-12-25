@@ -12,3 +12,4 @@ pytest>=8.3.0
 # Giai đoạn 3 (AI GPU - cài PyTorch CUDA trước: pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124)
 demucs>=4.0.1
 faster-whisper>=1.1.0
+stable-ts>=2.18.0
