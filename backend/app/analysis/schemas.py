@@ -24,9 +24,10 @@ class AnalyzeYoutubeRequest(CamelModel):
 
 
 class AiEnhanceRequest(CamelModel):
-    run_demucs: bool = Field(default=True, description="Tách giọng & nhạc nền bằng Demucs GPU")
-    run_whisper: bool = Field(default=True, description="Nghe lời khớp từng chữ bằng faster-whisper GPU")
-    force_separate: bool = Field(default=False, description="Bắt buộc tách lại file vocals/no_vocals")
+    run_demucs: bool = Field(default=True, description="Tách giọng, nhạc nền & tiếng guitar bằng Demucs 6-stem GPU")
+    run_whisper: bool = Field(default=True, description="Căn lời khớp từng chữ bằng Forced Alignment / Whisper GPU")
+    run_tab: bool = Field(default=True, description="Bóc tab 6 dây chi tiết (Intro/Đệm/Solo) từ track guitar")
+    force_separate: bool = Field(default=False, description="Bắt buộc tách lại các track vocals/no_vocals/guitar")
 
 
 class AiCapabilitiesSchema(CamelModel):
@@ -34,6 +35,7 @@ class AiCapabilitiesSchema(CamelModel):
     device_name: str
     demucs_available: bool
     whisper_available: bool
+    basic_pitch_available: bool = False
 
 
 class JobStatusSchema(CamelModel):

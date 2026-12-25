@@ -22,9 +22,19 @@ from app.analysis.transcriber import (
     align_clean_lyrics_to_vocals,
     transcribe_vocals_to_lyrics,
 )
+from app.mir.picking_discovery import discover_picking_patterns
 from app.mir.pipeline import analyze_audio_file
+from app.mir.right_hand_groove import extract_section_grooves
 from app.mir.separator import separate_vocals_and_accompaniment
-from app.songs.schemas import AudioUrlsSchema, SongAnalysisSchema
+from app.mir.smart_rhythm_matcher import match_smart_guitar_patterns
+from app.mir.tab_transcriber import build_right_hand_events, transcribe_guitar_tab
+from app.songs.schemas import (
+    AudioUrlsSchema,
+    DiscoveredPatternSchema,
+    PickingDiscoverySchema,
+    SectionGrooveSchema,
+    SongAnalysisSchema,
+)
 from app.songs.service import SongCacheService, song_cache_service
 
 
@@ -87,7 +97,8 @@ class AnalysisJobService:
             existing
             and existing.audio_urls
             and existing.audio_urls.vocals
-            and existing.lyrics_source == "whisper"
+            and existing.audio_urls.guitar
+            and existing.lyrics_source in {"whisper", "aligned"}
         )
         if existing is not None and not force_reanalyze and (not use_ai_gpu or has_ai_done):
             done_job = JobStatusSchema(
@@ -124,11 +135,13 @@ class AnalysisJobService:
         use_ai_gpu: bool,
         run_demucs: bool = True,
         run_whisper: bool = True,
+        run_tab: bool = True,
         force_separate: bool = False,
     ) -> SongAnalysisSchema:
         audio_urls = AudioUrlsSchema(original=f"/media/{video_id}/{audio_path.name}")
         mir_target = audio_path
         vocals_path = None
+        guitar_path = None
 
         if use_ai_gpu and run_demucs:
             sep = separate_vocals_and_accompaniment(
@@ -136,19 +149,39 @@ class AnalysisJobService:
                 output_dir=audio_path.parent,
                 force=force_separate,
                 on_progress=lambda pct, msg: self._update_job(
-                    job_id, status="running", progress=min(48, pct), message=msg
+                    job_id, status="running", progress=min(45, pct), message=msg
                 ),
             )
             vocals_path = sep.vocals_path
             mir_target = sep.accompaniment_path
+            guitar_path = sep.guitar_path
             audio_urls = AudioUrlsSchema(
                 original=f"/media/{video_id}/{audio_path.name}",
                 vocals=f"/media/{video_id}/{sep.vocals_path.name}",
                 accompaniment=f"/media/{video_id}/{sep.accompaniment_path.name}",
+                guitar=f"/media/{video_id}/{sep.guitar_path.name}" if sep.guitar_path else None,
+            )
+        elif use_ai_gpu:
+            # Nếu tắt tách lại Demucs nhưng đã có file stem sẵn trong thư mục bài hát thì tận dụng lại
+            song_dir = audio_path.parent
+            cached_vocals = song_dir / "vocals.mp3"
+            cached_accomp = song_dir / "no_vocals.mp3"
+            cached_guitar = song_dir / "guitar.mp3"
+            if cached_vocals.is_file() and cached_vocals.stat().st_size > 0:
+                vocals_path = cached_vocals
+            if cached_accomp.is_file() and cached_accomp.stat().st_size > 0:
+                mir_target = cached_accomp
+            if cached_guitar.is_file() and cached_guitar.stat().st_size > 0:
+                guitar_path = cached_guitar
+            audio_urls = AudioUrlsSchema(
+                original=f"/media/{video_id}/{audio_path.name}",
+                vocals=f"/media/{video_id}/vocals.mp3" if vocals_path else None,
+                accompaniment=f"/media/{video_id}/no_vocals.mp3" if mir_target != audio_path else None,
+                guitar=f"/media/{video_id}/guitar.mp3" if guitar_path else None,
             )
 
         def map_mir_progress(pct: int, msg: str) -> None:
-            scaled = 50 + int(pct * 0.30) if use_ai_gpu else min(94, pct)
+            scaled = 46 + int(pct * 0.24) if use_ai_gpu else min(94, pct)
             self._update_job(job_id, status="running", progress=scaled, message=msg)
 
         analysis = analyze_audio_file(
@@ -159,6 +192,180 @@ class AnalysisJobService:
             audio_urls=audio_urls,
             on_progress=map_mir_progress,
         )
+
+        # Bóc tab 6 dây chi tiết bằng Basic Pitch ONNX + Viterbi trên track guitar.mp3 (không tốn VRAM GPU)
+        if use_ai_gpu and run_tab:
+            self._update_job(
+                job_id,
+                status="running",
+                progress=73,
+                message="Đang bóc tab 6 dây chi tiết (Intro / Đệm / Solo) bằng AI Basic Pitch + Viterbi...",
+            )
+            try:
+                tab_notes, tab_source = transcribe_guitar_tab(
+                    guitar_path=guitar_path,
+                    accompaniment_path=mir_target,
+                    bars=analysis.bars,
+                    capo=0,
+                    prefer_capo=analysis.suggested_capo,
+                )
+                if tab_notes:
+                    update_fields: dict[str, object] = {
+                        "tab_notes": tab_notes,
+                        "tab_source": tab_source,
+                    }
+                    # Xây danh sách động tác tay phải gom gọn (kèm đập chát slap từ guitar.mp3) cho Follow Along 6 dây
+                    rh_events = []
+                    try:
+                        rh_events = build_right_hand_events(
+                            tab_notes,
+                            analysis.bars,
+                            guitar_path=guitar_path if tab_source == "guitar" else None,
+                        )
+                        if rh_events:
+                            update_fields["right_hand_events"] = rh_events
+                    except Exception:
+                        pass
+
+                    # Smart Rhythm Matcher (Hướng 1): khớp 1–3 mẫu đệm Guitar chuẩn nhạc lý (đủ nốt, chắc phách 1)
+                    # theo đường bao nhịp điệu + cao trào thực tế + tín hiệu quạt từ Klangio CRNN
+                    try:
+                        rhythm_audio = guitar_path if (tab_source == "guitar" and guitar_path is not None) else mir_target
+                        disc, matched_grooves = match_smart_guitar_patterns(
+                            analysis.bars,
+                            audio_path=rhythm_audio,
+                            right_hand_events=rh_events,
+                            tab_notes=tab_notes,
+                            bpm=analysis.bpm,
+                            time_signature=analysis.time_signature,
+                            suggested_rhythm=analysis.suggested_rhythm,
+                            has_guitar_klangio=(tab_source == "guitar" and guitar_path is not None),
+                        )
+                        if disc.patterns:
+                            update_fields["picking_discovery"] = PickingDiscoverySchema(
+                                patterns=[
+                                    DiscoveredPatternSchema(
+                                        id=p.id,
+                                        name=p.name,
+                                        coverage_pct=p.coverage_pct,
+                                        bar_indices=p.bar_indices,
+                                        example_bar_index=p.example_bar_index,
+                                        common_sections=p.common_sections,
+                                        core_steps=p.core_steps,
+                                        variation_steps=p.variation_steps,
+                                        full_steps=p.full_steps,
+                                        step_frequencies=p.step_frequencies,
+                                        variation_count=p.variation_count,
+                                        avg_similarity=p.avg_similarity,
+                                        step_strings=p.step_strings,
+                                        variant_bar_indices=p.variant_bar_indices,
+                                    )
+                                    for p in disc.patterns
+                                ],
+                                free_bar_indices=disc.free_bar_indices,
+                                free_pct=disc.free_pct,
+                                bar_pattern_map={
+                                    str(bi): label for bi, label in disc.bar_pattern_map.items()
+                                },
+                                grid_steps=disc.grid_steps,
+                            )
+                        if matched_grooves:
+                            update_fields["section_grooves"] = [
+                                SectionGrooveSchema(
+                                    section=g.section,
+                                    label=g.label,
+                                    bar_count=g.bar_count,
+                                    steps=g.steps,
+                                    confidence=g.confidence,
+                                )
+                                for g in matched_grooves
+                            ]
+                    except Exception:
+                        pass
+
+                    # Nếu bài gốc là Piano/nhạc nền không có tiếng guitar rõ -> ẩn nút "Chỉ tiếng Guitar" rỗng tiếng
+                    if tab_source == "arrangement" and analysis.audio_urls is not None:
+                        update_fields["audio_urls"] = analysis.audio_urls.model_copy(
+                            update={"guitar": None}
+                        )
+                    analysis = analysis.model_copy(update=update_fields)
+                    src_label = (
+                        "Guitar thật" if tab_source == "guitar" else "Chuyển soạn Piano/nhạc nền"
+                    )
+                    groove_note = (
+                        f" + {len(analysis.section_grooves)} groove tay phải"
+                        if analysis.section_grooves
+                        else ""
+                    )
+                    self._update_job(
+                        job_id,
+                        status="running",
+                        progress=81,
+                        message=f"Đã bóc {len(tab_notes)} nốt tab 6 dây ({src_label}){groove_note}!",
+                    )
+            except Exception as exc:
+                self._update_job(
+                    job_id,
+                    status="running",
+                    progress=80,
+                    message=f"Bóc tab 6 dây gặp lỗi nhẹ ({exc}), tiếp tục bước lời bài hát...",
+                )
+
+        # Ngay cả khi phân tích nhanh không bật AI GPU -> vẫn chạy Smart Rhythm Matcher trên sóng nhạc gốc!
+        if analysis.picking_discovery is None and analysis.bars:
+            try:
+                disc, matched_grooves = match_smart_guitar_patterns(
+                    analysis.bars,
+                    audio_path=mir_target,
+                    bpm=analysis.bpm,
+                    time_signature=analysis.time_signature,
+                    suggested_rhythm=analysis.suggested_rhythm,
+                    has_guitar_klangio=False,
+                )
+                fast_updates: dict[str, object] = {}
+                if disc.patterns:
+                    fast_updates["picking_discovery"] = PickingDiscoverySchema(
+                        patterns=[
+                            DiscoveredPatternSchema(
+                                id=p.id,
+                                name=p.name,
+                                coverage_pct=p.coverage_pct,
+                                bar_indices=p.bar_indices,
+                                example_bar_index=p.example_bar_index,
+                                common_sections=p.common_sections,
+                                core_steps=p.core_steps,
+                                variation_steps=p.variation_steps,
+                                full_steps=p.full_steps,
+                                step_frequencies=p.step_frequencies,
+                                variation_count=p.variation_count,
+                                avg_similarity=p.avg_similarity,
+                                step_strings=p.step_strings,
+                                variant_bar_indices=p.variant_bar_indices,
+                            )
+                            for p in disc.patterns
+                        ],
+                        free_bar_indices=disc.free_bar_indices,
+                        free_pct=disc.free_pct,
+                        bar_pattern_map={
+                            str(bi): label for bi, label in disc.bar_pattern_map.items()
+                        },
+                        grid_steps=disc.grid_steps,
+                    )
+                if matched_grooves:
+                    fast_updates["section_grooves"] = [
+                        SectionGrooveSchema(
+                            section=g.section,
+                            label=g.label,
+                            bar_count=g.bar_count,
+                            steps=g.steps,
+                            confidence=g.confidence,
+                        )
+                        for g in matched_grooves
+                    ]
+                if fast_updates:
+                    analysis = analysis.model_copy(update=fast_updates)
+            except Exception:
+                pass
 
         # Lấy lời bài hát khi bật AI GPU:
         # Ưu tiên 1: AI Forced Alignment (stable-ts) ép thẳng lời chuẩn LRCLIB lên giọng hát vocals -> 0% sai chính tả!
@@ -379,8 +586,9 @@ class AnalysisJobService:
         run_whisper: bool,
         force_separate: bool,
         background_tasks: BackgroundTasks,
+        run_tab: bool = True,
     ) -> JobStatusSchema:
-        """Nâng cấp 1 bài đã có sẵn trong cache bằng Demucs GPU + MIR sạch + faster-whisper GPU."""
+        """Nâng cấp 1 bài đã có sẵn trong cache bằng Demucs 6-stem GPU + Basic Pitch Tab + Forced Alignment GPU."""
         song = self.cache.get_song(video_id)
         if song is None:
             raise ValueError("Không tìm thấy bài hát trong thư viện.")
@@ -399,7 +607,7 @@ class AnalysisJobService:
             job_id=job_id,
             status="queued",
             progress=5,
-            message="Chuẩn bị chạy tách giọng Demucs & nhận lời Whisper trên GPU...",
+            message="Chuẩn bị tách 6-stem Guitar/Vocals, bóc tab 6 dây & căn lời AI trên GPU...",
             video_id=video_id,
         )
         self._set_job(job)
@@ -410,6 +618,7 @@ class AnalysisJobService:
             original_path,
             run_demucs,
             run_whisper,
+            run_tab,
             force_separate,
         )
         return job
@@ -421,6 +630,7 @@ class AnalysisJobService:
         original_path,
         run_demucs: bool,
         run_whisper: bool,
+        run_tab: bool,
         force_separate: bool,
     ) -> None:
         try:
@@ -433,6 +643,7 @@ class AnalysisJobService:
                 use_ai_gpu=True,
                 run_demucs=run_demucs,
                 run_whisper=run_whisper,
+                run_tab=run_tab,
                 force_separate=force_separate,
             )
             # Nếu không chạy Whisper mà bài cũ đã có lời thì giữ lại lời cũ
@@ -440,12 +651,23 @@ class AnalysisJobService:
                 updated = updated.model_copy(
                     update={"lyrics": song.lyrics, "lyrics_source": song.lyrics_source}
                 )
+            # Nếu không chạy Tab mà bài cũ đã có tab thì giữ lại tab cũ
+            if not run_tab and not updated.tab_notes and song.tab_notes:
+                updated = updated.model_copy(
+                    update={
+                        "tab_notes": song.tab_notes,
+                        "tab_source": song.tab_source,
+                        "section_grooves": song.section_grooves,
+                        "right_hand_events": song.right_hand_events,
+                        "picking_discovery": song.picking_discovery,
+                    }
+                )
             self.cache.save_song(updated)
             self._update_job(
                 job_id,
                 status="done",
                 progress=100,
-                message="Tách giọng & khớp lời bằng AI GPU hoàn tất!",
+                message="Tách 6-stem, bóc tab 6 dây & căn lời AI GPU hoàn tất!",
                 video_id=song.video_id,
             )
         except Exception as exc:

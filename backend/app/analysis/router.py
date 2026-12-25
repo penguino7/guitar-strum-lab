@@ -22,6 +22,7 @@ def get_ai_status() -> AiCapabilitiesSchema:
         device_name=str(caps["deviceName"]),
         demucs_available=bool(caps["demucsAvailable"]),
         whisper_available=bool(caps["whisperAvailable"]),
+        basic_pitch_available=bool(caps.get("basicPitchAvailable", False)),
     )
 
 
@@ -67,6 +68,7 @@ def enhance_song_with_ai(
             video_id=video_id,
             run_demucs=payload.run_demucs,
             run_whisper=payload.run_whisper,
+            run_tab=payload.run_tab,
             force_separate=payload.force_separate,
             background_tasks=background_tasks,
         )

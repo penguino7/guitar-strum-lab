@@ -103,13 +103,16 @@ def test_ai_enhance_job_updates_audio_urls_and_whisper_lyrics(tmp_path: Path, mo
     def fake_separate(audio_path, output_dir, **kwargs):
         vocals = output_dir / "vocals.mp3"
         accomp = output_dir / "no_vocals.mp3"
+        guitar = output_dir / "guitar.mp3"
         vocals.write_bytes(original.read_bytes())
         accomp.write_bytes(original.read_bytes())
+        guitar.write_bytes(original.read_bytes())
         return SeparationResult(
             vocals_path=vocals,
             accompaniment_path=accomp,
+            guitar_path=guitar,
             device_used="Mock GPU",
-            model_name="htdemucs",
+            model_name="htdemucs_6s",
         )
 
     monkeypatch.setattr("app.analysis.service.separate_vocals_and_accompaniment", fake_separate)
@@ -141,6 +144,8 @@ def test_ai_enhance_job_updates_audio_urls_and_whisper_lyrics(tmp_path: Path, mo
     assert enhanced.audio_urls is not None
     assert enhanced.audio_urls.vocals == f"/media/{job1.video_id}/vocals.mp3"
     assert enhanced.audio_urls.accompaniment == f"/media/{job1.video_id}/no_vocals.mp3"
+    assert enhanced.audio_urls.guitar == f"/media/{job1.video_id}/guitar.mp3"
     assert enhanced.lyrics_source == "whisper"
     assert len(enhanced.lyrics) == 1
     assert enhanced.lyrics[0].text == "Câu hát kiểm thử"
+    assert len(enhanced.tab_notes) >= 1
